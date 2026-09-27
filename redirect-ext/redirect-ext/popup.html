@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>URL Redirect Pro</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+    :root {
+      --bg-color: #0d1117;
+      --bg-surface: #161b22;
+      --bg-surface-hover: #21262d;
+      
+      /* High Contrast Text Colors */
+      --text-primary: #ffffff;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      
+      --accent-color: #6366f1;
+      --accent-hover: #4f46e5;
+      --border-color: #30363d;
+      
+      --json-key: #38bdf8;
+      --json-string: #4ade80;
+      --json-number: #facc15;
+      --json-boolean: #f472b6;
+      --json-null: #cbd5e1;
+
+      --radius-sm: 6px;
+      --radius-md: 8px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      width: 450px;
+      height: 560px;
+      background-color: var(--bg-color);
+      color: var(--text-primary);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ── Header ── */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 18px;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-color);
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
+      z-index: 10;
+    }
+
+    .title-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    h1 {
+      font-size: 15px;
+      font-weight: 700;
+      color: #ffffff;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .icon {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      background: rgba(99, 102, 241, 0.2);
+      border-radius: 6px;
+      border: 1px solid rgba(99, 102, 241, 0.4);
+    }
+    .icon img {
+      width: 20px;
+      height: 20px;
+      object-fit: contain;
+    }
+
+    .badge {
+      background-color: var(--accent-color);
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* ── Buttons ── */
+    .btn {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--bg-surface-hover);
+      border: 1px solid var(--border-color);
+      color: #ffffff;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      outline: none;
+    }
+    .btn:hover {
+      background-color: #30363d;
+      border-color: var(--text-secondary);
+      color: #ffffff;
+    }
+
+    .btn-primary {
+      background-color: var(--accent-color);
+      border-color: var(--accent-color);
+      color: #ffffff;
+      font-weight: 700;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background-color: var(--accent-hover);
+      border-color: var(--accent-hover);
+      transform: translateY(-1px);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-editor {
+      background-color: rgba(16, 185, 129, 0.2);
+      border-color: rgba(16, 185, 129, 0.5);
+      color: #4ade80;
+      font-weight: 700;
+    }
+    .btn-editor:hover {
+      background-color: #10b981;
+      border-color: #10b981;
+      color: #ffffff;
+    }
+
+    .btn-icon {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      cursor: pointer;
+      padding: 4px 6px;
+      border-radius: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.2s;
+      font-size: 13px;
+    }
+
+    .btn-icon:hover {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+    }
+
+    /* ── Navigation Tabs ── */
+    .nav-tabs {
+      display: flex;
+      background-color: var(--bg-surface);
+      border-bottom: 1px solid var(--border-color);
+      padding: 0 16px;
+      gap: 4px;
+    }
+    .tab {
+      padding: 9px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      transition: all 0.2s ease;
+    }
+    .tab.active {
+      color: #818cf8;
+      border-bottom-color: #818cf8;
+      font-weight: 700;
+    }
+    .tab:hover:not(.active) {
+      color: #ffffff;
+    }
+
+    /* ── Content ── */
+    .content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-color) transparent;
+    }
+
+    .content::-webkit-scrollbar {
+      width: 6px;
+    }
+    .content::-webkit-scrollbar-thumb {
+      background-color: var(--border-color);
+      border-radius: 4px;
+    }
+
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    /* ── Schema Block (Cards) ── */
+    .schema-block {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      margin-bottom: 14px;
+      overflow: hidden;
+      animation: slideUp 0.3s ease-out forwards;
+      opacity: 0;
+      transform: translateY(10px);
+    }
+
+    .schema-block:nth-child(1) { animation-delay: 0.05s; }
+    .schema-block:nth-child(2) { animation-delay: 0.1s; }
+    .schema-block:nth-child(3) { animation-delay: 0.15s; }
+
+    @keyframes slideUp {
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    .schema-header {
+      padding: 10px 16px;
+      background-color: rgba(0,0,0,0.3);
+      border-bottom: 1px solid var(--border-color);
+      font-size: 12px;
+      font-weight: 700;
+      color: #ffffff;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .schema-type {
+      color: #38bdf8;
+      font-family: 'JetBrains Mono', monospace;
+      font-weight: 700;
+    }
+
+    .schema-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .schema-body {
+      padding: 14px 16px;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+
+    /* ── Form Controls ── */
+    .form-group {
+      margin-bottom: 12px;
+    }
+    .form-label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-secondary);
+      margin-bottom: 4px;
+      display: block;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .input {
+      width: 100%;
+      background-color: var(--bg-color);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      color: #ffffff;
+      font-family: 'JetBrains Mono', Consolas, monospace;
+      font-size: 11px;
+      padding: 8px 11px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    .input::placeholder {
+      color: #64748b;
+    }
+    .input:focus {
+      border-color: #818cf8;
+      box-shadow: 0 0 0 1px #818cf8;
+    }
+    .select {
+      width: 100%;
+      background-color: var(--bg-color);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 11px;
+      padding: 8px 11px;
+      outline: none;
+    }
+
+    /* ── Switch Toggle ── */
+    .switch-toggle {
+      position: relative;
+      display: inline-block;
+      width: 36px;
+      height: 20px;
+    }
+    .switch-toggle input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute; cursor: pointer;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background-color: #21262d;
+      border: 1px solid var(--border-color);
+      transition: .2s; border-radius: 20px;
+    }
+    .slider:before {
+      position: absolute; content: "";
+      height: 14px; width: 14px;
+      left: 2px; bottom: 2px;
+      background-color: #94a3b8;
+      transition: .2s; border-radius: 50%;
+    }
+    input:checked + .slider {
+      background-color: var(--accent-color);
+      border-color: var(--accent-color);
+    }
+    input:checked + .slider:before {
+      background-color: #ffffff;
+      transform: translateX(16px);
+      box-shadow: 0 0 6px rgba(255,255,255,0.6);
+    }
+
+    /* ── Tags List ── */
+    .tag-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .tag-item {
+      font-size: 11px;
+      font-family: 'JetBrains Mono', monospace;
+      background-color: rgba(56, 189, 248, 0.15);
+      color: #38bdf8;
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      padding: 3px 10px;
+      border-radius: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 600;
+    }
+    .tag-item .remove-tag {
+      cursor: pointer;
+      color: #cbd5e1;
+      font-size: 12px;
+    }
+    .tag-item .remove-tag:hover {
+      color: #f472b6;
+    }
+
+    /* ── Rule Items ── */
+    .rule-item {
+      background-color: var(--bg-color);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 10px 12px;
+      margin-bottom: 8px;
+    }
+    .rule-item-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 6px;
+    }
+    .rule-item-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #38bdf8;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .rule-item-body {
+      font-size: 11px;
+      font-family: 'JetBrains Mono', monospace;
+      color: #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .rule-item-body span.to { color: #4ade80; font-weight: 600; }
+
+    /* ── Code Editor Area ── */
+    .code-editor {
+      width: 100%;
+      height: 360px;
+      background-color: var(--bg-color);
+      color: #4ade80;
+      font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+      font-size: 11px;
+      line-height: 1.5;
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 12px;
+      resize: none;
+      outline: none;
+    }
+
+    /* ── Toast ── */
+    .toast {
+      position: absolute;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%) translateY(100px);
+      background-color: #10b981;
+      color: #ffffff;
+      padding: 8px 18px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 700;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.4);
+      transition: transform 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275), opacity 0.3s ease;
+      opacity: 0;
+      z-index: 100;
+      pointer-events: none;
+    }
+
+    .toast.show {
+      transform: translateX(-50%) translateY(0);
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <div class="header">
+    <div class="title-bar">
+      <div class="icon">
+        <img src="icons/icon48.png" alt="Icon">
+      </div>
+      <h1>URL Redirect Pro</h1>
+      <span class="badge">v1.6</span>
+    </div>
+    <div class="header-actions">
+      <button class="btn btn-editor" id="openInEditorBtn" title="Toggle AEM Editor mode on current page">
+        ✏️ Edit Mode
+      </button>
+      <button class="btn btn-primary" id="saveAllBtn">
+        💾 Save
+      </button>
+    </div>
+  </div>
+
+  <!-- Navigation Tabs -->
+  <div class="nav-tabs">
+    <div class="tab active" data-tab="aem">⚙️ Config</div>
+    <div class="tab" data-tab="rules">📋 Rules</div>
+    <div class="tab" data-tab="json">📄 JSON</div>
+  </div>
+
+  <!-- Content Container -->
+  <div class="content">
+
+    <!-- Panel 1: Author Settings -->
+    <div class="panel active" id="panel-aem">
+      
+      <div class="schema-block">
+        <div class="schema-header">
+          <span>Author Site Rewriter</span>
+          <div class="schema-actions">
+            <label class="switch-toggle">
+              <input type="checkbox" id="aemEnabled">
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+        <div class="schema-body">
+          <p style="font-size:11px; color:var(--text-secondary); margin-bottom:12px;">
+            Rewrite live-site or nested URLs pasted into localhost to <span class="schema-type">http://localhost:4502/content/{siteName}/...</span>
+          </p>
+
+          <div class="form-group">
+            <label class="form-label">Default Site Name</label>
+            <input type="text" class="input" id="aemSiteName" placeholder="mysite">
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">Live Domains (Press Enter to add)</label>
+            <div style="display:flex; gap:6px;">
+              <input type="text" class="input" id="newLiveDomainInput" placeholder="https://live-site.com">
+              <button class="btn" id="addLiveDomainBtn">Add</button>
+            </div>
+            <div class="tag-list" id="liveDomainsList"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="schema-block">
+        <div class="schema-header">
+          <span>Path Prefixes Auto-Resolver</span>
+          <div class="schema-actions">
+            <label class="switch-toggle">
+              <input type="checkbox" id="htmlFallbackEnabled">
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+        <div class="schema-body">
+          <p style="font-size:11px; color:var(--text-secondary); margin-bottom:12px;">
+            Proactively test prepending path prefixes when short URLs fail
+          </p>
+          <div class="form-group">
+            <label class="form-label">Path Prefixes (Press Enter to add)</label>
+            <div style="display:flex; gap:6px;">
+              <input type="text" class="input" id="newPrefixInput" placeholder="/content/mysite">
+              <button class="btn" id="addPrefixBtn">Add</button>
+            </div>
+            <div class="tag-list" id="prefixesList"></div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- Panel 2: Redirect Rules Manager -->
+    <div class="panel" id="panel-rules">
+      <div class="schema-block">
+        <div class="schema-header">
+          <span>Add New Rule</span>
+        </div>
+        <div class="schema-body">
+          <div class="form-group">
+            <label class="form-label">Rule ID</label>
+            <input type="text" class="input" id="ruleIdInput" placeholder="my-rule-id">
+          </div>
+          <div style="display:flex; gap:8px;">
+            <div class="form-group" style="flex:1;">
+              <label class="form-label">Match Type</label>
+              <select class="select" id="ruleTypeInput">
+                <option value="prefix">prefix</option>
+                <option value="regex">regex</option>
+                <option value="exact">exact</option>
+              </select>
+            </div>
+            <div class="form-group" style="flex:2;">
+              <label class="form-label">Description</label>
+              <input type="text" class="input" id="ruleDescInput" placeholder="Rule description...">
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">From Pattern</label>
+            <input type="text" class="input" id="ruleFromInput" placeholder="https://localhost:4502/">
+          </div>
+          <div class="form-group">
+            <label class="form-label">To Pattern</label>
+            <input type="text" class="input" id="ruleToInput" placeholder="http://localhost:4502/">
+          </div>
+          <button class="btn btn-primary" id="addRuleBtn" style="width:100%; justify-content:center;">➕ Add Rule</button>
+        </div>
+      </div>
+
+      <div class="schema-header" style="background:transparent; border:none; padding:8px 0; color:#ffffff;">
+        <span>Configured Rules (<span id="ruleCount">0</span>)</span>
+      </div>
+      <div id="rulesContainer"></div>
+    </div>
+
+    <!-- Panel 3: Raw JSON Config -->
+    <div class="panel" id="panel-json">
+      <div class="schema-header" style="background:transparent; border:none; padding:0 0 10px 0; color:#ffffff; display:flex; justify-content:space-between; align-items:center;">
+        <span>JSON Config Editor</span>
+        <div style="display:flex; gap:8px;">
+          <button class="btn" id="copyJsonBtn">📋 Copy JSON</button>
+          <button class="btn" id="formatJsonBtn">✨ Format JSON</button>
+        </div>
+      </div>
+      <textarea class="code-editor" id="jsonArea"></textarea>
+    </div>
+
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast">Saved & Applied!</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
