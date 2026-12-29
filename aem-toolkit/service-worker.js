@@ -1,26 +1,42 @@
-// Open AEM Toolkit in a standalone popup window so it is not attached to a page.
+// Always open AEM Toolkit as a real standalone browser window.
+// Do not use chrome.sidePanel: it keeps the UI attached to the current page.
 let toolkitWindowId = null;
+const toolkitPage = chrome.runtime.getURL('sidepanel/sidepanel.html');
 
-chrome.action.onClicked.addListener(async (tab) => {
-  const url = chrome.runtime.getURL(`sidepanel/sidepanel.html?tabId=${tab?.id || ''}`);
+async function findExistingToolkitWindow() {
+  const windows = await chrome.windows.getAll({ populate: true });
+  return windows.find((win) => win.tabs?.some((tab) => tab.url?.startsWith(toolkitPage))) || null;
+}
 
+chrome.action.onClicked.addListener(async (sourceTab) => {
+  const url = `${toolkitPage}?tabId=${encodeURIComponent(sourceTab?.id || '')}`;
+
+  let existing = null;
   if (toolkitWindowId !== null) {
     try {
-      await chrome.windows.update(toolkitWindowId, { focused: true });
-      return;
+      existing = await chrome.windows.get(toolkitWindowId, { populate: true });
     } catch {
       toolkitWindowId = null;
     }
   }
+  existing ||= await findExistingToolkitWindow();
 
-  const win = await chrome.windows.create({
+  if (existing?.id) {
+    toolkitWindowId = existing.id;
+    const toolkitTab = existing.tabs?.find((tab) => tab.url?.startsWith(toolkitPage));
+    if (toolkitTab?.id) await chrome.tabs.update(toolkitTab.id, { url });
+    await chrome.windows.update(existing.id, { focused: true, state: 'normal' });
+    return;
+  }
+
+  const created = await chrome.windows.create({
     url,
     type: 'popup',
-    width: 520,
-    height: 820,
+    width: 560,
+    height: 860,
     focused: true
   });
-  toolkitWindowId = win.id;
+  toolkitWindowId = created.id;
 });
 
 chrome.windows.onRemoved.addListener((windowId) => {

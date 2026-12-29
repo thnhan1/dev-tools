@@ -4,7 +4,6 @@
   "version": "2.0.0",
   "description": "Inspect live Adobe Experience Manager (AEM) websites: detect AEM signals, Core Components, clientlibs, DAM assets, data layers, and layout grids.",
   "permissions": [
-    "sidePanel",
     "windows",
     "scripting",
     "tabs",
@@ -29,8 +28,5 @@
   },
   "background": {
     "service_worker": "service-worker.js"
-  },
-  "side_panel": {
-    "default_path": "sidepanel/sidepanel.html"
   }
 }
