@@ -2,6 +2,7 @@
 // Do not use chrome.sidePanel: it keeps the UI attached to the current page.
 let toolkitWindowId = null;
 const toolkitPage = chrome.runtime.getURL('sidepanel/sidepanel.html');
+const defaultSettings = { separateWindow: true };
 
 async function findExistingToolkitWindow() {
   const windows = await chrome.windows.getAll({ populate: true });
@@ -9,6 +10,12 @@ async function findExistingToolkitWindow() {
 }
 
 chrome.action.onClicked.addListener(async (sourceTab) => {
+  const settings = await chrome.storage.local.get(defaultSettings);
+  if (!settings.separateWindow) {
+    await chrome.sidePanel.open({ windowId: sourceTab.windowId });
+    return;
+  }
+
   const url = `${toolkitPage}?tabId=${encodeURIComponent(sourceTab?.id || '')}`;
 
   let existing = null;
@@ -41,4 +48,9 @@ chrome.action.onClicked.addListener(async (sourceTab) => {
 
 chrome.windows.onRemoved.addListener((windowId) => {
   if (windowId === toolkitWindowId) toolkitWindowId = null;
+});
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const current = await chrome.storage.local.get(defaultSettings);
+  await chrome.storage.local.set({ separateWindow: current.separateWindow });
 });
