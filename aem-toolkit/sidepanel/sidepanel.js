@@ -233,6 +233,17 @@ function hideStateMessage() {
   setActiveTab(activeTab);
 }
 
+async function clearPageTools() {
+  if (!currentTabId) return;
+  const messages = [
+    { type: 'AEM_TOGGLE_ALL_OVERLAY', enabled: false, items: [] },
+    { type: 'AEM_TOGGLE_GRID_OVERLAY', enabled: false },
+    { type: 'AEM_TOGGLE_PICKER', enabled: false },
+    { type: 'AEM_TOGGLE_RULER', enabled: false }
+  ];
+  await Promise.allSettled(messages.map((message) => sendToTab(currentTabId, message)));
+}
+
 function resetToolButtons() {
   overlayEnabled = false;
   gridEnabled = false;
@@ -253,11 +264,20 @@ async function scanCurrentTab() {
     return;
   }
 
+  const previousTabId = currentTabId;
   currentTabId = tab.id;
+  if (previousTabId && previousTabId !== currentTabId) {
+    const oldTabId = currentTabId;
+    currentTabId = previousTabId;
+    await clearPageTools();
+    currentTabId = oldTabId;
+  }
   currentInspectedDetail = null;
   lastSlingFetch = null;
   lastHeadersResult = null;
   lastAuditResults = null;
+  // Do not leave stale overlays or event handlers behind after a re-scan/navigation.
+  await clearPageTools();
   resetToolButtons();
 
   const url = tab.url || '';
@@ -1450,6 +1470,7 @@ async function togglePicker() {
   if (rulerEnabled) {
     rulerEnabled = false;
     els.btnRuler.setAttribute('aria-pressed', 'false');
+    try { await sendToTab(currentTabId, { type: 'AEM_TOGGLE_RULER', enabled: false }); } catch { /* tab may have navigated */ }
   }
   pickerEnabled = !pickerEnabled;
   els.btnPick.setAttribute('aria-pressed', String(pickerEnabled));
@@ -1467,6 +1488,7 @@ async function toggleRuler() {
   if (pickerEnabled) {
     pickerEnabled = false;
     els.btnPick.setAttribute('aria-pressed', 'false');
+    try { await sendToTab(currentTabId, { type: 'AEM_TOGGLE_PICKER', enabled: false }); } catch { /* tab may have navigated */ }
   }
   rulerEnabled = !rulerEnabled;
   els.btnRuler.setAttribute('aria-pressed', String(rulerEnabled));

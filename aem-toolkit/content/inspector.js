@@ -1417,7 +1417,10 @@
     ensureOverlayRoot();
     gridOverlayContainer.textContent = '';
     gridOverlayItems = [];
-    const cols = Array.from(document.querySelectorAll('.aem-GridColumn, .responsivegrid, .parsys'));
+    // Cover modern AEM Grid containers as well as legacy responsive grids.
+    const cols = Array.from(document.querySelectorAll(
+      '.aem-Grid, .aem-GridColumn, .responsivegrid, .parsys, .iparsys'
+    ));
     const BATCH = 25;
     for (let i = 0; i < cols.length; i += BATCH) {
       if (!gridOverlayEnabled) return;
@@ -1430,12 +1433,13 @@
             const box = document.createElement('div');
             box.className = 'grid-col-box';
             const gridCls = getClassList(el)
-              .filter((c) => c.startsWith('aem-GridColumn--') || c === 'responsivegrid' || c === 'parsys')
+              .filter((c) => c.startsWith('aem-GridColumn--') || /^aem-Grid(?:$|--)/.test(c) || ['responsivegrid', 'parsys', 'iparsys'].includes(c))
               .map((c) => c.replace('aem-GridColumn--', ''))
               .slice(0, 3);
             const tag = document.createElement('div');
             tag.className = 'grid-col-tag';
-            tag.textContent = `${gridCls.join(' | ') || 'grid'} (${Math.round(rect.width)}px)`;
+            const role = el.classList.contains('aem-GridColumn') ? 'column' : 'container';
+            tag.textContent = `${role}: ${gridCls.join(' | ') || 'grid'} (${Math.round(rect.width)}×${Math.round(rect.height)}px)`;
             box.appendChild(tag);
             positionBox(box, el);
             frag.appendChild(box);
@@ -1828,6 +1832,9 @@
     ensureOverlayRoot();
     rulerActive = true;
     rulerAnchorEl = null;
+    rulerAnchorBox?.style && (rulerAnchorBox.style.display = 'none');
+    rulerHoverBox?.style && (rulerHoverBox.style.display = 'none');
+    rulerLinesLayer?.replaceChildren();
 
     rulerRoot = document.createElement('div');
     rulerTopBar = document.createElement('div');
@@ -1876,6 +1883,7 @@
     if (!rulerActive) return;
     rulerActive = false;
     rulerDragging = false;
+    rulerDragStart = null;
     rulerAnchorEl = null;
     rulerRoot?.remove();
     rulerRoot = null;
