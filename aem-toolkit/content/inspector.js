@@ -5,7 +5,10 @@
   window.__aemToolkitInspectorLoaded = true;
 
   const elementRegistry = new Map();
+  const elementToUid = new WeakMap();
   let uidCounter = 0;
+  let overlayStyleSheet = null;
+  let resizeObserver = null;
 
   // Shadow DOM Overlay state
   let overlayHost = null;
@@ -13,13 +16,11 @@
   let singleHighlightEl = null;
   let singleHighlightTarget = null;
   let allOverlayContainer = null;
-  let selectorOverlayContainer = null;
   let gridOverlayContainer = null;
   let allOverlayEnabled = false;
   let gridOverlayEnabled = false;
   let allOverlayItems = [];
   let gridOverlayItems = [];
-  let selectorOverlayItems = [];
   let rafScrollPending = false;
 
   // Deep Inspector (Pick) mode state
@@ -32,33 +33,17 @@
   let pickerTooltip = null;
   let selectedInspectedEl = null;
 
-  // Pro Ruler & Distance Measurement state
-  let rulerActive = false;
-  let rulerRoot = null;
-  let rulerTopBar = null;
-  let rulerLeftBar = null;
-  let rulerCrossH = null;
-  let rulerCrossV = null;
-  let rulerCursorTag = null;
-  let rulerDragBox = null;
-  let rulerAnchorEl = null;
-  let rulerAnchorBox = null;
-  let rulerHoverBox = null;
-  let rulerLinesLayer = null;
-  let rulerDragging = false;
-  let rulerDragStart = null;
-
   // ---------------------------------------------------------------------------
   // Utilities
   // ---------------------------------------------------------------------------
   function registerElement(el) {
     if (!el || el.nodeType !== 1) return null;
-    for (const [id, existing] of elementRegistry.entries()) {
-      if (existing === el) return id;
-    }
+    const existing = elementToUid.get(el);
+    if (existing && elementRegistry.get(existing) === el) return existing;
     uidCounter += 1;
     const uid = `aem-${uidCounter}`;
     elementRegistry.set(uid, el);
+    elementToUid.set(el, uid);
     return uid;
   }
 
@@ -99,30 +84,15 @@
     return parts.join(' > ');
   }
 
-  function buildXPath(el) {
-    if (!el || el.nodeType !== 1) return '';
-    if (el.id) return `//*[@id="${el.id}"]`;
-    const parts = [];
-    let cur = el;
-    while (cur && cur.nodeType === 1) {
-      let idx = 1;
-      let sib = cur.previousElementSibling;
-      while (sib) {
-        if (sib.tagName === cur.tagName) idx += 1;
-        sib = sib.previousElementSibling;
-      }
-      parts.unshift(`${cur.tagName.toLowerCase()}[${idx}]`);
-      cur = cur.parentElement;
-    }
-    return '/' + parts.join('/');
-  }
-
   function getTextPreview(el) {
     const raw = (el.textContent || '').replace(/\s+/g, ' ').trim();
     return raw.length > 90 ? raw.slice(0, 87) + '...' : raw;
   }
 
   function parseUrlSafe(rawUrl) {
+    if (typeof URL.canParse === 'function' && !URL.canParse(rawUrl, location.href)) {
+      return null;
+    }
     try {
       return new URL(rawUrl, location.href);
     } catch {
@@ -320,31 +290,12 @@
       cur = cur.parentElement;
     }
 
-    // Direct children (up to 20)
-    const children = Array.from(el.children).slice(0, 20).map((ch) => {
-      const chAem = detectElementAemMeta(ch);
-      return {
-        uid: registerElement(ch),
-        tag: ch.tagName.toLowerCase(),
-        id: ch.id || '',
-        firstClass: getClassList(ch)[0] || '',
-        isAem: chAem.isAem,
-        aemName: chAem.isAem ? chAem.name : '',
-        childCount: ch.children.length
-      };
-    });
-
-    // Safe outerHTML preview (truncated)
-    const outerHtmlRaw = el.outerHTML || '';
-    const outerHtml = outerHtmlRaw.length > 1800 ? outerHtmlRaw.slice(0, 1800) + '\n<!-- ...truncated -->' : outerHtmlRaw;
-
     return {
       uid,
       tag: el.tagName.toLowerCase(),
       id: el.id || '',
       classes: getClassList(el),
       selector: buildShortSelector(el),
-      xpath: buildXPath(el),
       textPreview: getTextPreview(el),
       aem,
       nearestAem,
@@ -352,10 +303,7 @@
       styles,
       dataAttrs,
       htmlAttrs,
-      ancestors,
-      children,
-      totalChildren: el.children.length,
-      outerHtml
+      ancestors
     };
   }
 
@@ -1041,13 +989,16 @@
       'position:fixed;inset:0;pointer-events:none;z-index:2147483646;margin:0;padding:0;border:0;';
     overlayShadow = overlayHost.attachShadow({ mode: 'open' });
 
-    const style = document.createElement('style');
-    style.textContent = `
+    const cssText = `
       * { box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .overlay-layer { position: fixed; inset: 0; contain: layout style; pointer-events: none; }
 
       /* Single Highlight */
       .single-box {
         position: fixed;
+        top: 0;
+        left: 0;
+        will-change: transform;
         border: 2px solid #fa0f00;
         background: rgba(250, 15, 0, 0.08);
         border-radius: 2px;
@@ -1074,6 +1025,9 @@
       /* Component Outlines */
       .all-box {
         position: fixed;
+        top: 0;
+        left: 0;
+        will-change: transform;
         border: 1.5px solid #0284c7;
         background: rgba(2, 132, 199, 0.04);
         pointer-events: none;
@@ -1110,6 +1064,9 @@
       /* AEM Grid Column Overlay */
       .grid-col-box {
         position: fixed;
+        top: 0;
+        left: 0;
+        will-change: transform;
         border: 1px dashed rgba(236, 72, 153, 0.85);
         background: rgba(236, 72, 153, 0.05);
         pointer-events: none;
@@ -1127,34 +1084,38 @@
         white-space: nowrap;
       }
 
-      /* Selector Search Overlay */
-      .sel-box {
-        position: fixed;
-        border: 2px solid #f59e0b;
-        background: rgba(245, 158, 11, 0.14);
-        pointer-events: none;
-      }
-
       /* Deep Inspector Box-Model Hover */
       .bm-margin {
         position: fixed;
+        top: 0;
+        left: 0;
+        will-change: transform;
         background: rgba(249, 115, 22, 0.22);
         pointer-events: none;
       }
       .bm-padding {
         position: fixed;
+        top: 0;
+        left: 0;
+        will-change: transform;
         background: rgba(34, 197, 94, 0.22);
         border: 1px solid rgba(22, 163, 74, 0.85);
         pointer-events: none;
       }
       .bm-content {
         position: fixed;
+        top: 0;
+        left: 0;
+        will-change: transform;
         background: rgba(59, 130, 246, 0.25);
         border: 1.5px solid #2563eb;
         pointer-events: none;
       }
       .picker-tip {
         position: fixed;
+        top: 0;
+        left: 0;
+        will-change: transform;
         background: rgba(15, 23, 42, 0.95);
         color: #f8fafc;
         font-size: 11px;
@@ -1170,162 +1131,49 @@
       .picker-tip .pt-aem { color: #fb7185; font-weight: 700; }
       .picker-tip .pt-dim { color: #a7f3d0; }
       .picker-tip .pt-sub { color: #94a3b8; font-size: 10px; }
-
-      /* Pro Ruler & Distance Tool */
-      .ruler-top {
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        height: 20px;
-        background: rgba(15, 23, 42, 0.9);
-        border-bottom: 1px solid rgba(148, 163, 184, 0.45);
-        color: #cbd5e1;
-        font-size: 9px;
-        pointer-events: none;
-        overflow: hidden;
-      }
-      .ruler-left {
-        position: fixed;
-        top: 20px;
-        left: 0;
-        bottom: 0;
-        width: 22px;
-        background: rgba(15, 23, 42, 0.9);
-        border-right: 1px solid rgba(148, 163, 184, 0.45);
-        color: #cbd5e1;
-        font-size: 9px;
-        pointer-events: none;
-        overflow: hidden;
-      }
-      .tick-h {
-        position: absolute;
-        bottom: 0;
-        width: 1px;
-        background: rgba(148, 163, 184, 0.65);
-      }
-      .tick-h span {
-        position: absolute;
-        top: -11px;
-        left: 3px;
-        font-size: 8.5px;
-      }
-      .tick-v {
-        position: absolute;
-        right: 0;
-        height: 1px;
-        background: rgba(148, 163, 184, 0.65);
-      }
-      .tick-v span {
-        position: absolute;
-        left: -19px;
-        top: 2px;
-        font-size: 8px;
-      }
-      .cross-h {
-        position: fixed;
-        left: 0;
-        right: 0;
-        height: 1px;
-        background: rgba(250, 15, 0, 0.7);
-        pointer-events: none;
-      }
-      .cross-v {
-        position: fixed;
-        top: 0;
-        bottom: 0;
-        width: 1px;
-        background: rgba(250, 15, 0, 0.7);
-        pointer-events: none;
-      }
-      .ruler-cursor-tag {
-        position: fixed;
-        background: #0f172a;
-        color: #f8fafc;
-        font-size: 10.5px;
-        padding: 3px 7px;
-        border-radius: 4px;
-        border: 1px solid #fa0f00;
-        pointer-events: none;
-        white-space: nowrap;
-        box-shadow: 0 3px 10px rgba(0,0,0,0.35);
-      }
-      .ruler-drag-box {
-        position: fixed;
-        border: 1.5px solid #06b6d4;
-        background: rgba(6, 182, 212, 0.16);
-        pointer-events: none;
-        display: none;
-      }
-      .ruler-drag-label {
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        transform: translate(-50%, -50%);
-        background: #0f172a;
-        color: #22d3ee;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 11px;
-        font-weight: 700;
-        white-space: nowrap;
-      }
-      .ruler-anchor-box {
-        position: fixed;
-        border: 2px solid #fa0f00;
-        background: rgba(250, 15, 0, 0.08);
-        pointer-events: none;
-        display: none;
-      }
-      .ruler-hover-box {
-        position: fixed;
-        border: 1.5px dashed #06b6d4;
-        background: rgba(6, 182, 212, 0.08);
-        pointer-events: none;
-        display: none;
-      }
-      .dist-line {
-        position: fixed;
-        background: #fa0f00;
-        pointer-events: none;
-      }
-      .dist-pill {
-        position: fixed;
-        background: #fa0f00;
-        color: #fff;
-        font-size: 10px;
-        font-weight: 700;
-        padding: 1px 5px;
-        border-radius: 3px;
-        pointer-events: none;
-        transform: translate(-50%, -50%);
-        white-space: nowrap;
-      }
     `;
-    overlayShadow.appendChild(style);
+
+    // Use Blink's Constructable Stylesheets (parsed once in C++) when supported.
+    if (typeof CSSStyleSheet !== 'undefined' && 'adoptedStyleSheets' in overlayShadow) {
+      if (!overlayStyleSheet) {
+        overlayStyleSheet = new CSSStyleSheet();
+        overlayStyleSheet.replaceSync(cssText);
+      }
+      overlayShadow.adoptedStyleSheets = [overlayStyleSheet];
+    } else {
+      const style = document.createElement('style');
+      style.textContent = cssText;
+      overlayShadow.appendChild(style);
+    }
 
     allOverlayContainer = document.createElement('div');
+    allOverlayContainer.className = 'overlay-layer';
     gridOverlayContainer = document.createElement('div');
-    selectorOverlayContainer = document.createElement('div');
+    gridOverlayContainer.className = 'overlay-layer';
     overlayShadow.appendChild(allOverlayContainer);
     overlayShadow.appendChild(gridOverlayContainer);
-    overlayShadow.appendChild(selectorOverlayContainer);
 
     document.documentElement.appendChild(overlayHost);
+    if (!resizeObserver && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(refreshOverlayPositions);
+      resizeObserver.observe(document.documentElement);
+    }
     return overlayShadow;
   }
 
-  function positionBox(box, el) {
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 && r.height === 0) {
-      box.style.display = 'none';
+  function applyBoxRect(box, r, vw, vh) {
+    if ((r.width === 0 && r.height === 0) || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) {
+      if (box.style.display !== 'none') box.style.display = 'none';
       return;
     }
-    box.style.display = 'block';
-    box.style.top = `${r.top}px`;
-    box.style.left = `${r.left}px`;
+    if (box.style.display !== 'block') box.style.display = 'block';
+    box.style.transform = `translate3d(${r.left}px, ${r.top}px, 0)`;
     box.style.width = `${r.width}px`;
     box.style.height = `${r.height}px`;
+  }
+
+  function positionBox(box, el) {
+    applyBoxRect(box, el.getBoundingClientRect(), window.innerWidth, window.innerHeight);
   }
 
   function clearSingleHighlight() {
@@ -1371,23 +1219,30 @@
     return { ok: true };
   }
 
-  // Component Outlines (filtered by kinds)
+  // Component Outlines (filtered by kinds) — batched reads before writes + scheduler.yield()
   async function renderAllOverlays(items) {
     ensureOverlayRoot();
     allOverlayContainer.textContent = '';
     allOverlayItems = [];
 
-    const BATCH = 25;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const BATCH = 30;
     for (let i = 0; i < items.length; i += BATCH) {
       if (!allOverlayEnabled) return;
+      const slice = items.slice(i, i + BATCH);
+      const measured = [];
+      for (const item of slice) {
+        const el = elementRegistry.get(item.uid);
+        if (!el || !document.contains(el)) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 4 || rect.height < 4) continue;
+        measured.push({ item, el, rect });
+      }
       await new Promise((resolve) =>
         requestAnimationFrame(() => {
           const frag = document.createDocumentFragment();
-          for (const item of items.slice(i, i + BATCH)) {
-            const el = elementRegistry.get(item.uid);
-            if (!el || !document.contains(el)) continue;
-            const rect = el.getBoundingClientRect();
-            if (rect.width < 4 || rect.height < 4) continue;
+          for (const { item, el, rect } of measured) {
             const box = document.createElement('div');
             box.className = 'all-box';
             box.dataset.kind = item.kind || 'custom';
@@ -1395,7 +1250,7 @@
             tag.className = 'all-tag';
             tag.textContent = `${item.name} · ${Math.round(rect.width)}×${Math.round(rect.height)}`;
             box.appendChild(tag);
-            positionBox(box, el);
+            applyBoxRect(box, rect, vw, vh);
             frag.appendChild(box);
             allOverlayItems.push({ box, el });
           }
@@ -1403,6 +1258,7 @@
           resolve();
         })
       );
+      if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
     }
   }
 
@@ -1412,24 +1268,29 @@
     if (allOverlayContainer) allOverlayContainer.textContent = '';
   }
 
-  // AEM Grid Visualizer
+  // AEM Grid Visualizer — batched reads before writes + scheduler.yield()
   async function renderGridOverlays() {
     ensureOverlayRoot();
     gridOverlayContainer.textContent = '';
     gridOverlayItems = [];
-    // Cover modern AEM Grid containers as well as legacy responsive grids.
     const cols = Array.from(document.querySelectorAll(
       '.aem-Grid, .aem-GridColumn, .responsivegrid, .parsys, .iparsys'
     ));
-    const BATCH = 25;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const BATCH = 30;
     for (let i = 0; i < cols.length; i += BATCH) {
       if (!gridOverlayEnabled) return;
+      const measured = [];
+      for (const el of cols.slice(i, i + BATCH)) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 6 || rect.height < 6) continue;
+        measured.push({ el, rect });
+      }
       await new Promise((resolve) =>
         requestAnimationFrame(() => {
           const frag = document.createDocumentFragment();
-          for (const el of cols.slice(i, i + BATCH)) {
-            const rect = el.getBoundingClientRect();
-            if (rect.width < 6 || rect.height < 6) continue;
+          for (const { el, rect } of measured) {
             const box = document.createElement('div');
             box.className = 'grid-col-box';
             const gridCls = getClassList(el)
@@ -1441,7 +1302,7 @@
             const role = el.classList.contains('aem-GridColumn') ? 'column' : 'container';
             tag.textContent = `${role}: ${gridCls.join(' | ') || 'grid'} (${Math.round(rect.width)}×${Math.round(rect.height)}px)`;
             box.appendChild(tag);
-            positionBox(box, el);
+            applyBoxRect(box, rect, vw, vh);
             frag.appendChild(box);
             gridOverlayItems.push({ box, el });
           }
@@ -1449,6 +1310,7 @@
           resolve();
         })
       );
+      if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
     }
   }
 
@@ -1458,63 +1320,44 @@
     if (gridOverlayContainer) gridOverlayContainer.textContent = '';
   }
 
-  // Live CSS Selector Highlight
-  function highlightSelectorMatches(selector) {
-    ensureOverlayRoot();
-    selectorOverlayContainer.textContent = '';
-    selectorOverlayItems = [];
-    if (!selector || !selector.trim()) return { ok: true, count: 0 };
-    try {
-      const matched = Array.from(document.querySelectorAll(selector.trim())).slice(0, 120);
-      const frag = document.createDocumentFragment();
-      for (const el of matched) {
-        const box = document.createElement('div');
-        box.className = 'sel-box';
-        positionBox(box, el);
-        frag.appendChild(box);
-        selectorOverlayItems.push({ box, el });
-      }
-      selectorOverlayContainer.appendChild(frag);
-      return { ok: true, count: matched.length };
-    } catch (err) {
-      return { ok: false, error: err?.message || 'Invalid CSS selector' };
-    }
-  }
-
   function refreshOverlayPositions() {
     if (rafScrollPending) return;
+    if (!singleHighlightEl && (!allOverlayEnabled || !allOverlayItems.length) && (!gridOverlayEnabled || !gridOverlayItems.length)) {
+      return;
+    }
     rafScrollPending = true;
     requestAnimationFrame(() => {
       rafScrollPending = false;
-      if (singleHighlightEl && singleHighlightTarget && document.contains(singleHighlightTarget)) {
-        positionBox(singleHighlightEl, singleHighlightTarget);
-      }
-      if (allOverlayEnabled && allOverlayItems.length) {
-        for (const item of allOverlayItems) {
-          if (document.contains(item.el)) positionBox(item.box, item.el);
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      // Phase 1: Batch all layout reads first (zero layout thrashing).
+      const singleRect = singleHighlightEl && singleHighlightTarget && document.contains(singleHighlightTarget)
+        ? singleHighlightTarget.getBoundingClientRect()
+        : null;
+      const allRects = allOverlayEnabled && allOverlayItems.length
+        ? allOverlayItems.map((item) => (document.contains(item.el) ? item.el.getBoundingClientRect() : null))
+        : null;
+      const gridRects = gridOverlayEnabled && gridOverlayItems.length
+        ? gridOverlayItems.map((item) => (document.contains(item.el) ? item.el.getBoundingClientRect() : null))
+        : null;
+
+      // Phase 2: Batch all GPU-composited transform writes.
+      if (singleRect) applyBoxRect(singleHighlightEl, singleRect, vw, vh);
+      if (allRects) {
+        for (let i = 0; i < allOverlayItems.length; i++) {
+          if (allRects[i]) applyBoxRect(allOverlayItems[i].box, allRects[i], vw, vh);
         }
       }
-      if (gridOverlayEnabled && gridOverlayItems.length) {
-        for (const item of gridOverlayItems) {
-          if (document.contains(item.el)) positionBox(item.box, item.el);
+      if (gridRects) {
+        for (let i = 0; i < gridOverlayItems.length; i++) {
+          if (gridRects[i]) applyBoxRect(gridOverlayItems[i].box, gridRects[i], vw, vh);
         }
-      }
-      if (selectorOverlayItems.length) {
-        for (const item of selectorOverlayItems) {
-          if (document.contains(item.el)) positionBox(item.box, item.el);
-        }
-      }
-      if (rulerActive && rulerAnchorEl && document.contains(rulerAnchorEl) && rulerAnchorBox) {
-        positionBox(rulerAnchorBox, rulerAnchorEl);
       }
     });
   }
 
   window.addEventListener('scroll', refreshOverlayPositions, { passive: true, capture: true });
-  window.addEventListener('resize', () => {
-    refreshOverlayPositions();
-    if (rulerActive) buildRulerTicks();
-  }, { passive: true });
+  window.addEventListener('resize', refreshOverlayPositions, { passive: true });
 
   // ---------------------------------------------------------------------------
   // 6. Deep Interactive Inspector (Pick Mode with Box Model)
@@ -1526,9 +1369,9 @@
     const bt = pxNum(cs.borderTopWidth), br = pxNum(cs.borderRightWidth), bb = pxNum(cs.borderBottomWidth), bl = pxNum(cs.borderLeftWidth);
     const pt = pxNum(cs.paddingTop), pr = pxNum(cs.paddingRight), pb = pxNum(cs.paddingBottom), pl = pxNum(cs.paddingLeft);
 
-    pickerMarginBox.style.cssText = `top:${r.top - mt}px;left:${r.left - ml}px;width:${r.width + ml + mr}px;height:${r.height + mt + mb}px;`;
-    pickerPaddingBox.style.cssText = `top:${r.top}px;left:${r.left}px;width:${r.width}px;height:${r.height}px;`;
-    pickerContentBox.style.cssText = `top:${r.top + bt + pt}px;left:${r.left + bl + pl}px;width:${Math.max(0, r.width - bl - br - pl - pr)}px;height:${Math.max(0, r.height - bt - bb - pt - pb)}px;`;
+    pickerMarginBox.style.cssText = `transform:translate3d(${r.left - ml}px,${r.top - mt}px,0);width:${r.width + ml + mr}px;height:${r.height + mt + mb}px;`;
+    pickerPaddingBox.style.cssText = `transform:translate3d(${r.left}px,${r.top}px,0);width:${r.width}px;height:${r.height}px;`;
+    pickerContentBox.style.cssText = `transform:translate3d(${r.left + bl + pl}px,${r.top + bt + pt}px,0);width:${Math.max(0, r.width - bl - br - pl - pr)}px;height:${Math.max(0, r.height - bt - bb - pt - pb)}px;`;
   }
 
   function onPickerMove(e) {
@@ -1579,8 +1422,7 @@
 
     const x = Math.min(window.innerWidth - 360, e.clientX + 14);
     const y = Math.min(window.innerHeight - 75, e.clientY + 14);
-    pickerTooltip.style.left = `${Math.max(8, x)}px`;
-    pickerTooltip.style.top = `${Math.max(8, y)}px`;
+    pickerTooltip.style.transform = `translate3d(${Math.max(8, x)}px, ${Math.max(8, y)}px, 0)`;
   }
 
   function onPickerClick(e) {
@@ -1606,7 +1448,6 @@
   }
 
   function startPicker() {
-    if (rulerActive) stopRuler();
     if (pickerActive) return;
     ensureOverlayRoot();
     pickerActive = true;
@@ -1636,262 +1477,6 @@
     document.removeEventListener('mousemove', onPickerMove, true);
     document.removeEventListener('click', onPickerClick, true);
     document.removeEventListener('keydown', onPickerKeyDown, true);
-  }
-
-  // ---------------------------------------------------------------------------
-  // 7. Pro Ruler & Element-to-Element Distance Measurement
-  // ---------------------------------------------------------------------------
-  function buildRulerTicks() {
-    if (!rulerTopBar || !rulerLeftBar) return;
-    rulerTopBar.textContent = '';
-    rulerLeftBar.textContent = '';
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-
-    const topFrag = document.createDocumentFragment();
-    for (let x = 0; x <= vw; x += 10) {
-      const tick = document.createElement('div');
-      tick.className = 'tick-h';
-      const isMajor = x % 100 === 0;
-      const isMid = x % 50 === 0;
-      tick.style.left = `${x}px`;
-      tick.style.height = isMajor ? '10px' : isMid ? '6px' : '3px';
-      if (isMajor && x > 0) {
-        const lbl = document.createElement('span');
-        lbl.textContent = String(x);
-        tick.appendChild(lbl);
-      }
-      topFrag.appendChild(tick);
-    }
-    rulerTopBar.appendChild(topFrag);
-
-    const leftFrag = document.createDocumentFragment();
-    for (let y = 0; y <= vh; y += 10) {
-      const tick = document.createElement('div');
-      tick.className = 'tick-v';
-      const isMajor = y % 100 === 0;
-      const isMid = y % 50 === 0;
-      tick.style.top = `${y}px`;
-      tick.style.width = isMajor ? '10px' : isMid ? '6px' : '3px';
-      if (isMajor && y > 0) {
-        const lbl = document.createElement('span');
-        lbl.textContent = String(y);
-        tick.appendChild(lbl);
-      }
-      leftFrag.appendChild(tick);
-    }
-    rulerLeftBar.appendChild(leftFrag);
-  }
-
-  function addDistanceLine(x1, y1, x2, y2, valuePx) {
-    if (valuePx < 1) return;
-    const isHoriz = Math.abs(y1 - y2) < 1;
-    const line = document.createElement('div');
-    line.className = 'dist-line';
-    if (isHoriz) {
-      line.style.left = `${Math.min(x1, x2)}px`;
-      line.style.top = `${y1}px`;
-      line.style.width = `${Math.abs(x2 - x1)}px`;
-      line.style.height = '1.5px';
-    } else {
-      line.style.left = `${x1}px`;
-      line.style.top = `${Math.min(y1, y2)}px`;
-      line.style.width = '1.5px';
-      line.style.height = `${Math.abs(y2 - y1)}px`;
-    }
-    const pill = document.createElement('div');
-    pill.className = 'dist-pill';
-    pill.style.left = `${(x1 + x2) / 2}px`;
-    pill.style.top = `${(y1 + y2) / 2}px`;
-    pill.textContent = `${Math.round(valuePx)}px`;
-    rulerLinesLayer.append(line, pill);
-  }
-
-  function renderDistances(aRect, bRect) {
-    rulerLinesLayer.textContent = '';
-    const midAX = aRect.left + aRect.width / 2;
-    const midAY = aRect.top + aRect.height / 2;
-
-    // Horizontal gap
-    if (bRect.left >= aRect.right) {
-      addDistanceLine(aRect.right, midAY, bRect.left, midAY, bRect.left - aRect.right);
-    } else if (aRect.left >= bRect.right) {
-      addDistanceLine(bRect.right, midAY, aRect.left, midAY, aRect.left - bRect.right);
-    } else {
-      // Overlapping horizontally -> show left/right inset distances
-      if (Math.abs(aRect.left - bRect.left) >= 2) {
-        addDistanceLine(Math.min(aRect.left, bRect.left), midAY, Math.max(aRect.left, bRect.left), midAY, Math.abs(aRect.left - bRect.left));
-      }
-      if (Math.abs(aRect.right - bRect.right) >= 2) {
-        addDistanceLine(Math.min(aRect.right, bRect.right), midAY, Math.max(aRect.right, bRect.right), midAY, Math.abs(aRect.right - bRect.right));
-      }
-    }
-
-    // Vertical gap
-    if (bRect.top >= aRect.bottom) {
-      addDistanceLine(midAX, aRect.bottom, midAX, bRect.top, bRect.top - aRect.bottom);
-    } else if (aRect.top >= bRect.bottom) {
-      addDistanceLine(midAX, bRect.bottom, midAX, aRect.top, aRect.top - bRect.bottom);
-    } else {
-      if (Math.abs(aRect.top - bRect.top) >= 2) {
-        addDistanceLine(midAX, Math.min(aRect.top, bRect.top), midAX, Math.max(aRect.top, bRect.top), Math.abs(aRect.top - bRect.top));
-      }
-      if (Math.abs(aRect.bottom - bRect.bottom) >= 2) {
-        addDistanceLine(midAX, Math.min(aRect.bottom, bRect.bottom), midAX, Math.max(aRect.bottom, bRect.bottom), Math.abs(aRect.bottom - bRect.bottom));
-      }
-    }
-  }
-
-  function onRulerMouseDown(e) {
-    if (!rulerActive || e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    rulerDragging = true;
-    rulerDragStart = { x: e.clientX, y: e.clientY, target: e.target };
-    rulerDragBox.style.display = 'none';
-  }
-
-  function onRulerMouseMove(e) {
-    if (!rulerActive) return;
-    rulerCrossH.style.top = `${e.clientY}px`;
-    rulerCrossV.style.left = `${e.clientX}px`;
-
-    const tagX = Math.min(window.innerWidth - 190, e.clientX + 12);
-    const tagY = Math.min(window.innerHeight - 36, e.clientY + 12);
-    rulerCursorTag.style.left = `${Math.max(26, tagX)}px`;
-    rulerCursorTag.style.top = `${Math.max(24, tagY)}px`;
-
-    if (rulerDragging && rulerDragStart) {
-      const dx = Math.abs(e.clientX - rulerDragStart.x);
-      const dy = Math.abs(e.clientY - rulerDragStart.y);
-      if (dx > 4 || dy > 4) {
-        const left = Math.min(e.clientX, rulerDragStart.x);
-        const top = Math.min(e.clientY, rulerDragStart.y);
-        rulerDragBox.style.display = 'block';
-        rulerDragBox.style.left = `${left}px`;
-        rulerDragBox.style.top = `${top}px`;
-        rulerDragBox.style.width = `${dx}px`;
-        rulerDragBox.style.height = `${dy}px`;
-        rulerDragBox.firstChild.textContent = `${Math.round(dx)} × ${Math.round(dy)} px`;
-        rulerCursorTag.textContent = `Drag: ${Math.round(dx)}×${Math.round(dy)}px`;
-        return;
-      }
-    }
-
-    const target = e.target;
-    if (target && target !== overlayHost && target.nodeType === 1) {
-      const r = target.getBoundingClientRect();
-      positionBox(rulerHoverBox, target);
-      rulerCursorTag.textContent = `X:${e.clientX} Y:${e.clientY} | ${Math.round(r.width)}×${Math.round(r.height)}px${rulerAnchorEl ? ' (dist)' : ' • Click to pin / Drag'}`;
-      if (rulerAnchorEl && rulerAnchorEl !== target && document.contains(rulerAnchorEl)) {
-        renderDistances(rulerAnchorEl.getBoundingClientRect(), r);
-      } else {
-        rulerLinesLayer.textContent = '';
-      }
-    } else {
-      rulerCursorTag.textContent = `X:${e.clientX} Y:${e.clientY}`;
-    }
-  }
-
-  function onRulerMouseUp(e) {
-    if (!rulerActive || !rulerDragging) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const dx = Math.abs(e.clientX - rulerDragStart.x);
-    const dy = Math.abs(e.clientY - rulerDragStart.y);
-    const clickTarget = rulerDragStart.target;
-    rulerDragging = false;
-    rulerDragStart = null;
-
-    if (dx <= 4 && dy <= 4 && clickTarget && clickTarget !== overlayHost && clickTarget.nodeType === 1) {
-      // Pin anchor element for distance measuring
-      rulerAnchorEl = clickTarget;
-      positionBox(rulerAnchorBox, clickTarget);
-      rulerDragBox.style.display = 'none';
-      rulerLinesLayer.textContent = '';
-    }
-  }
-
-  function onRulerClick(e) {
-    if (!rulerActive) return;
-    e.preventDefault();
-    e.stopPropagation();
-  }
-
-  function onRulerKeyDown(e) {
-    if (rulerActive && e.key === 'Escape') {
-      e.preventDefault();
-      stopRuler();
-      chrome.runtime.sendMessage({ type: 'AEM_RULER_STOPPED' }).catch(() => {});
-    }
-  }
-
-  function startRuler() {
-    if (pickerActive) stopPicker();
-    if (rulerActive) return;
-    ensureOverlayRoot();
-    rulerActive = true;
-    rulerAnchorEl = null;
-    rulerAnchorBox?.style && (rulerAnchorBox.style.display = 'none');
-    rulerHoverBox?.style && (rulerHoverBox.style.display = 'none');
-    rulerLinesLayer?.replaceChildren();
-
-    rulerRoot = document.createElement('div');
-    rulerTopBar = document.createElement('div');
-    rulerTopBar.className = 'ruler-top';
-    rulerLeftBar = document.createElement('div');
-    rulerLeftBar.className = 'ruler-left';
-    rulerCrossH = document.createElement('div');
-    rulerCrossH.className = 'cross-h';
-    rulerCrossV = document.createElement('div');
-    rulerCrossV.className = 'cross-v';
-    rulerCursorTag = document.createElement('div');
-    rulerCursorTag.className = 'ruler-cursor-tag';
-    rulerDragBox = document.createElement('div');
-    rulerDragBox.className = 'ruler-drag-box';
-    const dragLabel = document.createElement('div');
-    dragLabel.className = 'ruler-drag-label';
-    rulerDragBox.appendChild(dragLabel);
-    rulerAnchorBox = document.createElement('div');
-    rulerAnchorBox.className = 'ruler-anchor-box';
-    rulerHoverBox = document.createElement('div');
-    rulerHoverBox.className = 'ruler-hover-box';
-    rulerLinesLayer = document.createElement('div');
-
-    rulerRoot.append(
-      rulerTopBar,
-      rulerLeftBar,
-      rulerAnchorBox,
-      rulerHoverBox,
-      rulerLinesLayer,
-      rulerDragBox,
-      rulerCrossH,
-      rulerCrossV,
-      rulerCursorTag
-    );
-    overlayShadow.appendChild(rulerRoot);
-    buildRulerTicks();
-
-    document.addEventListener('mousedown', onRulerMouseDown, true);
-    document.addEventListener('mousemove', onRulerMouseMove, true);
-    document.addEventListener('mouseup', onRulerMouseUp, true);
-    document.addEventListener('click', onRulerClick, true);
-    document.addEventListener('keydown', onRulerKeyDown, true);
-  }
-
-  function stopRuler() {
-    if (!rulerActive) return;
-    rulerActive = false;
-    rulerDragging = false;
-    rulerDragStart = null;
-    rulerAnchorEl = null;
-    rulerRoot?.remove();
-    rulerRoot = null;
-    document.removeEventListener('mousedown', onRulerMouseDown, true);
-    document.removeEventListener('mousemove', onRulerMouseMove, true);
-    document.removeEventListener('mouseup', onRulerMouseUp, true);
-    document.removeEventListener('click', onRulerClick, true);
-    document.removeEventListener('keydown', onRulerKeyDown, true);
   }
 
   // ---------------------------------------------------------------------------
@@ -1928,7 +1513,6 @@
 
     if (msg.type === 'AEM_CLEAR_HIGHLIGHT') {
       clearSingleHighlight();
-      highlightSelectorMatches('');
       sendResponse({ ok: true });
       return false;
     }
@@ -1959,22 +1543,10 @@
       return true;
     }
 
-    if (msg.type === 'AEM_HIGHLIGHT_SELECTOR') {
-      sendResponse(highlightSelectorMatches(msg.selector));
-      return false;
-    }
-
     if (msg.type === 'AEM_TOGGLE_PICKER') {
       if (msg.enabled) startPicker();
       else stopPicker();
       sendResponse({ ok: true, active: pickerActive });
-      return false;
-    }
-
-    if (msg.type === 'AEM_TOGGLE_RULER') {
-      if (msg.enabled) startRuler();
-      else stopRuler();
-      sendResponse({ ok: true, active: rulerActive });
       return false;
     }
 

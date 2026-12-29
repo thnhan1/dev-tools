@@ -1,36 +1,51 @@
-// AEM Toolkit — Side Panel Controller (v2 Pro)
+// AEM Toolkit — Panel & Standalone Window Controller
+const urlParams = new URLSearchParams(location.search);
+const isWindowMode = urlParams.get('mode') === 'window';
+
+let myWindowId = null;
+let targetTabId = Number(urlParams.get('tabId')) || null;
+let targetWindowId = Number(urlParams.get('windowId')) || null;
 let currentTabId = null;
 let currentReport = null;
 let runtimeGlobals = null;
 let currentInspectedDetail = null;
 let activeTab = 'overview';
-const requestedTabId = Number(new URLSearchParams(location.search).get('tabId')) || null;
 
 // Filter & Tool states
 let componentKindFilter = 'all';
-let componentViewMode = 'tree'; // 'tree' | 'grouped' | 'flat'
+let componentViewMode = 'tree'; // 'tree' | 'grouped'
 let clientlibFilter = 'aem';
 let damFilter = 'all';
 let overlayEnabled = false;
 let gridEnabled = false;
 let pickerEnabled = false;
-let rulerEnabled = false;
 const activeOutlineLayers = new Set(['core', 'xf', 'cf', 'eds', 'spa']);
 let toastTimer = null;
 
-// Sling Lab state
+// Sling state
 let lastSlingFetch = null;
 let lastHeadersResult = null;
-let lastAuditResults = null;
+
+const KIND_LABELS = {
+  core: 'Core',
+  xf: 'XF',
+  cf: 'CF',
+  grid: 'Grid',
+  eds: 'EDS',
+  spa: 'SPA',
+  custom: 'Custom'
+};
 
 // DOM refs
 const els = {
+  colorSchemeMeta: document.querySelector('meta[name="color-scheme"]'),
   statusBadge: document.getElementById('statusBadge'),
   pageUrl: document.getElementById('pageUrl'),
-  btnScan: document.getElementById('btnScan'),
+  btnTheme: document.getElementById('btnTheme'),
+  btnWindowMode: document.getElementById('btnWindowMode'),
   btnExport: document.getElementById('btnExport'),
+  btnScan: document.getElementById('btnScan'),
   btnPick: document.getElementById('btnPick'),
-  btnRuler: document.getElementById('btnRuler'),
   btnOverlay: document.getElementById('btnOverlay'),
   btnGrid: document.getElementById('btnGrid'),
   btnClearHighlight: document.getElementById('btnClearHighlight'),
@@ -46,9 +61,6 @@ const els = {
   tabClientlibs: document.getElementById('tab-clientlibs'),
   tabDam: document.getElementById('tab-dam'),
   tabSling: document.getElementById('tab-sling'),
-  selectorTester: document.getElementById('selectorTester'),
-  btnTestSelector: document.getElementById('btnTestSelector'),
-  selectorResult: document.getElementById('selectorResult'),
   inspectContainer: document.getElementById('inspectContainer'),
   componentSearch: document.getElementById('componentSearch'),
   componentFilters: document.getElementById('componentFilters'),
@@ -57,7 +69,6 @@ const els = {
   componentList: document.getElementById('componentList'),
   clientlibSearch: document.getElementById('clientlibSearch'),
   clientlibFilters: document.getElementById('clientlibFilters'),
-  clientlibStats: document.getElementById('clientlibStats'),
   clientlibList: document.getElementById('clientlibList'),
   damSearch: document.getElementById('damSearch'),
   damFilters: document.getElementById('damFilters'),
@@ -66,13 +77,90 @@ const els = {
 };
 
 // -----------------------------------------------------------------------------
+// Theme (follows system by default; 2-state toggle overrides or reverts to system)
+// -----------------------------------------------------------------------------
+const darkMediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+function applyColorScheme(scheme) {
+  const normalized = scheme === 'dark' || scheme === 'light' ? scheme : 'system';
+  els.colorSchemeMeta.content = normalized === 'system' ? 'light dark' : normalized;
+  try {
+    if (normalized === 'system') localStorage.removeItem('color-scheme');
+    else localStorage.setItem('color-scheme', normalized);
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
+async function toggleTheme() {
+  const currentMeta = els.colorSchemeMeta.content;
+  const systemDark = darkMediaQuery.matches;
+  const renderedScheme = currentMeta === 'dark' || currentMeta === 'light'
+    ? currentMeta
+    : (systemDark ? 'dark' : 'light');
+  const targetScheme = renderedScheme === 'dark' ? 'light' : 'dark';
+  const systemScheme = systemDark ? 'dark' : 'light';
+  const nextStored = targetScheme === systemScheme ? 'system' : targetScheme;
+
+  applyColorScheme(nextStored);
+  await chrome.storage.local.set({ colorScheme: nextStored });
+  showToast(targetScheme === 'dark' ? 'Dark theme' : 'Light theme');
+}
+
+// -----------------------------------------------------------------------------
+// Window Mode UI (Side Panel <-> Separate Window)
+// -----------------------------------------------------------------------------
+function initWindowModeButton() {
+  const iconPopout = els.btnWindowMode.querySelector('.icon-popout');
+  const iconDock = els.btnWindowMode.querySelector('.icon-dock');
+  if (isWindowMode) {
+    iconPopout.classList.add('hidden');
+    iconDock.classList.remove('hidden');
+    els.btnWindowMode.title = 'Dock to Chrome side panel';
+    els.btnWindowMode.setAttribute('aria-label', 'Dock to Chrome side panel');
+  } else {
+    iconPopout.classList.remove('hidden');
+    iconDock.classList.add('hidden');
+    els.btnWindowMode.title = 'Open in separate window';
+    els.btnWindowMode.setAttribute('aria-label', 'Open in separate window');
+  }
+}
+
+async function switchWindowMode() {
+  if (isWindowMode) {
+    // Call sidePanel.open() synchronously BEFORE any await to preserve the user gesture.
+    const openPromise = targetWindowId
+      ? chrome.sidePanel.open({ windowId: targetWindowId })
+      : Promise.resolve();
+    await clearPageTools(currentTabId);
+    await chrome.storage.local.set({ separateWindow: false });
+    await openPromise.catch(() => {});
+    window.close();
+    return;
+  }
+
+  // Side Panel -> Separate Window
+  await clearPageTools(currentTabId);
+  const res = await chrome.runtime.sendMessage({
+    type: 'AEM_OPEN_SEPARATE_WINDOW',
+    tabId: currentTabId,
+    windowId: targetWindowId || myWindowId
+  });
+  if (res?.ok) {
+    window.close();
+  } else {
+    showToast('Could not open separate window');
+  }
+}
+
+// -----------------------------------------------------------------------------
 // Utilities
 // -----------------------------------------------------------------------------
 function showToast(message) {
   els.toast.textContent = message;
   els.toast.classList.remove('hidden');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => els.toast.classList.add('hidden'), 2200);
+  toastTimer = setTimeout(() => els.toast.classList.add('hidden'), 2000);
 }
 
 async function copyText(text, label = 'Copied') {
@@ -129,16 +217,104 @@ function isInspectableUrl(url) {
   return typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
 }
 
-// Render JSON as real token nodes instead of plain text for easy scanning.
+const SUPPORTS_CUSTOM_HIGHLIGHT =
+  typeof CSS !== 'undefined' &&
+  Boolean(CSS.highlights) &&
+  typeof Highlight === 'function' &&
+  typeof StaticRange === 'function';
+
+const JSON_HIGHLIGHT_NAMES = [
+  'json-key',
+  'json-string',
+  'json-number',
+  'json-boolean',
+  'json-null',
+  'json-punctuation'
+];
+
+// Tracks StaticRange buckets per active <pre> node so disconnected nodes are pruned cleanly.
+const jsonHighlightStore = new Map();
+let highlightSyncScheduled = false;
+
+function scheduleJsonHighlightSync() {
+  if (!SUPPORTS_CUSTOM_HIGHLIGHT || highlightSyncScheduled) return;
+  highlightSyncScheduled = true;
+  queueMicrotask(() => {
+    highlightSyncScheduled = false;
+    const merged = Object.fromEntries(JSON_HIGHLIGHT_NAMES.map((n) => [n, []]));
+    for (const [pre, buckets] of jsonHighlightStore.entries()) {
+      if (!pre.isConnected) {
+        jsonHighlightStore.delete(pre);
+        continue;
+      }
+      for (const name of JSON_HIGHLIGHT_NAMES) {
+        const list = buckets[name];
+        if (list.length) merged[name].push(...list);
+      }
+    }
+    for (const name of JSON_HIGHLIGHT_NAMES) {
+      if (merged[name].length) {
+        CSS.highlights.set(name, new Highlight(...merged[name]));
+      } else {
+        CSS.highlights.delete(name);
+      }
+    }
+  });
+}
+
 function jsonCode(value, options = {}) {
   const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
   const pre = createEl('pre', { className: `code-block json-code ${options.className || ''}` });
   const tokenRe = /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(\btrue\b|\bfalse\b)|(\bnull\b)|(\{|\}|\[|\]|,|:)/g;
+
+  // Fast path: Chromium/Edge native CSS Custom Highlight API (1 Text node + StaticRanges).
+  if (SUPPORTS_CUSTOM_HIGHLIGHT) {
+    const textNode = document.createTextNode(text);
+    pre.appendChild(textNode);
+    const buckets = Object.fromEntries(JSON_HIGHLIGHT_NAMES.map((n) => [n, []]));
+    let match;
+    while ((match = tokenRe.exec(text)) !== null) {
+      const name = match[1]
+        ? 'json-key'
+        : match[2]
+        ? 'json-string'
+        : match[3]
+        ? 'json-number'
+        : match[4]
+        ? 'json-boolean'
+        : match[5]
+        ? 'json-null'
+        : 'json-punctuation';
+      buckets[name].push(
+        new StaticRange({
+          startContainer: textNode,
+          startOffset: match.index,
+          endContainer: textNode,
+          endOffset: tokenRe.lastIndex
+        })
+      );
+    }
+    jsonHighlightStore.set(pre, buckets);
+    scheduleJsonHighlightSync();
+    return pre;
+  }
+
+  // Fallback for browsers without CSS Custom Highlight API.
   let last = 0;
   let match;
   while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > last) pre.appendChild(document.createTextNode(text.slice(last, match.index)));
-    const cls = match[1] ? 'json-key' : match[2] ? 'json-string' : match[3] ? 'json-number' : match[4] ? 'json-boolean' : match[5] ? 'json-null' : 'json-punctuation';
+    const cls = match[1]
+      ? 'json-key'
+      : match[2]
+      ? 'json-string'
+      : match[3]
+      ? 'json-number'
+      : match[4]
+      ? 'json-boolean'
+      : match[5]
+      ? 'json-null'
+      : 'json-punctuation';
     pre.appendChild(createEl('span', { className: cls, textContent: match[0] }));
     last = tokenRe.lastIndex;
   }
@@ -147,7 +323,7 @@ function jsonCode(value, options = {}) {
 }
 
 // -----------------------------------------------------------------------------
-// Page Communication & Scanning
+// Page Communication & Target Tab Resolution
 // -----------------------------------------------------------------------------
 function readMainWorldAemGlobals() {
   function safeClone(val, depth = 0, seen = new WeakSet()) {
@@ -198,16 +374,44 @@ function readMainWorldAemGlobals() {
   };
 }
 
-async function getActiveTab() {
-  if (requestedTabId) {
+async function getTargetTab() {
+  if (!isWindowMode) {
+    // Integrated Side Panel: always inspect the active tab of its own browser window.
+    if (myWindowId == null) {
+      const win = await chrome.windows.getCurrent();
+      myWindowId = win?.id ?? null;
+    }
+    const query = myWindowId != null
+      ? { active: true, windowId: myWindowId }
+      : { active: true, currentWindow: true };
+    const [tab] = await chrome.tabs.query(query);
+    if (tab?.windowId) targetWindowId = tab.windowId;
+    return tab || null;
+  }
+
+  // Separate Window: use pinned/active targetTabId if still open, else active tab in a normal window.
+  if (targetTabId) {
     try {
-      return await chrome.tabs.get(requestedTabId);
+      const tab = await chrome.tabs.get(targetTabId);
+      if (tab && tab.windowId !== myWindowId) {
+        targetWindowId = tab.windowId;
+        return tab;
+      }
     } catch {
-      // Fall back to the active tab if the originating tab was closed.
+      targetTabId = null;
     }
   }
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  return tab || null;
+
+  const normalWindows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] });
+  const preferred = normalWindows.find((w) => w.id === targetWindowId)
+    || normalWindows.find((w) => w.focused)
+    || normalWindows[0];
+  const active = preferred?.tabs?.find((t) => t.active) || preferred?.tabs?.[0] || null;
+  if (active) {
+    targetTabId = active.id;
+    targetWindowId = active.windowId;
+  }
+  return active;
 }
 
 async function ensureInspectorInjected(tabId) {
@@ -233,32 +437,30 @@ function hideStateMessage() {
   setActiveTab(activeTab);
 }
 
-async function clearPageTools() {
-  if (!currentTabId) return;
+async function clearPageTools(tabId) {
+  if (!tabId) return;
   const messages = [
     { type: 'AEM_TOGGLE_ALL_OVERLAY', enabled: false, items: [] },
     { type: 'AEM_TOGGLE_GRID_OVERLAY', enabled: false },
     { type: 'AEM_TOGGLE_PICKER', enabled: false },
-    { type: 'AEM_TOGGLE_RULER', enabled: false }
+    { type: 'AEM_CLEAR_HIGHLIGHT' }
   ];
-  await Promise.allSettled(messages.map((message) => sendToTab(currentTabId, message)));
+  await Promise.allSettled(messages.map((message) => sendToTab(tabId, message)));
 }
 
 function resetToolButtons() {
   overlayEnabled = false;
   gridEnabled = false;
   pickerEnabled = false;
-  rulerEnabled = false;
   els.btnOverlay.setAttribute('aria-pressed', 'false');
   els.btnGrid.setAttribute('aria-pressed', 'false');
   els.btnPick.setAttribute('aria-pressed', 'false');
-  els.btnRuler.setAttribute('aria-pressed', 'false');
   els.outlineLayerBar.classList.add('hidden');
   els.btnClearHighlight.classList.add('hidden');
 }
 
 async function scanCurrentTab() {
-  const tab = await getActiveTab();
+  const tab = await getTargetTab();
   if (!tab || !tab.id) {
     showStateMessage('No active browser tab found.');
     return;
@@ -267,18 +469,14 @@ async function scanCurrentTab() {
   const previousTabId = currentTabId;
   currentTabId = tab.id;
   if (previousTabId && previousTabId !== currentTabId) {
-    const oldTabId = currentTabId;
-    currentTabId = previousTabId;
-    await clearPageTools();
-    currentTabId = oldTabId;
+    await clearPageTools(previousTabId);
   }
+  await clearPageTools(currentTabId);
+  resetToolButtons();
+
   currentInspectedDetail = null;
   lastSlingFetch = null;
   lastHeadersResult = null;
-  lastAuditResults = null;
-  // Do not leave stale overlays or event handlers behind after a re-scan/navigation.
-  await clearPageTools();
-  resetToolButtons();
 
   const url = tab.url || '';
   els.pageUrl.textContent = url || '(unknown URL)';
@@ -287,7 +485,7 @@ async function scanCurrentTab() {
   if (!isInspectableUrl(url)) {
     els.statusBadge.className = 'badge badge-neutral';
     els.statusBadge.textContent = 'Unsupported';
-    showStateMessage('AEM Toolkit can only inspect http:// and https:// web pages.');
+    showStateMessage('Open an http:// or https:// page to inspect with AEM Toolkit.');
     return;
   }
 
@@ -329,7 +527,7 @@ async function scanCurrentTab() {
       }
       if (runtimeGlobals.hasAdobeDataLayer) {
         currentReport.detection.ecosystem.push({
-          name: 'window.adobeDataLayer (Runtime)',
+          name: 'window.adobeDataLayer',
           detail: `${runtimeGlobals.adobeDataLayerLength} item(s)`
         });
       }
@@ -351,7 +549,7 @@ async function scanCurrentTab() {
 }
 
 // -----------------------------------------------------------------------------
-// Rendering: Overview
+// Rendering: All
 // -----------------------------------------------------------------------------
 function renderAll() {
   if (!currentReport) return;
@@ -359,7 +557,7 @@ function renderAll() {
 
   const confLabels = {
     high: `AEM ${detection.score}%`,
-    medium: `Likely AEM ${detection.score}%`,
+    medium: `Likely ${detection.score}%`,
     low: `Weak ${detection.score}%`,
     none: 'Not AEM'
   };
@@ -370,6 +568,7 @@ function renderAll() {
   els.countClientlibs.textContent = String(clientlibs.filter((c) => c.isAemClientlib).length);
   els.countDam.textContent = String(damAssets.length);
 
+  renderDynamicKindChips();
   renderOverview();
   renderDeepInspector();
   renderComponents();
@@ -378,6 +577,50 @@ function renderAll() {
   renderSlingLab();
 }
 
+function renderDynamicKindChips() {
+  const presentKinds = new Set(currentReport.components.map((c) => c.kind));
+  const orderedKinds = Object.keys(KIND_LABELS).filter((k) => presentKinds.has(k));
+
+  // Component filter chips
+  if (componentKindFilter !== 'all' && !presentKinds.has(componentKindFilter)) {
+    componentKindFilter = 'all';
+  }
+  els.componentFilters.textContent = '';
+  const allChip = createEl('button', {
+    type: 'button',
+    className: `chip${componentKindFilter === 'all' ? ' active' : ''}`,
+    'data-kind': 'all',
+    textContent: 'All'
+  });
+  els.componentFilters.appendChild(allChip);
+  for (const kind of orderedKinds) {
+    els.componentFilters.appendChild(
+      createEl('button', {
+        type: 'button',
+        className: `chip${componentKindFilter === kind ? ' active' : ''}`,
+        'data-kind': kind,
+        textContent: KIND_LABELS[kind]
+      })
+    );
+  }
+
+  // Outline layer chips
+  els.outlineLayerChips.textContent = '';
+  for (const kind of orderedKinds) {
+    els.outlineLayerChips.appendChild(
+      createEl('button', {
+        type: 'button',
+        className: `chip${activeOutlineLayers.has(kind) ? ' active' : ''}`,
+        'data-layer': kind,
+        textContent: KIND_LABELS[kind]
+      })
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Rendering: Overview
+// -----------------------------------------------------------------------------
 function renderOverview() {
   const { detection, meta, grid, components, clientlibs, damAssets } = currentReport;
   els.tabOverview.textContent = '';
@@ -399,68 +642,51 @@ function renderOverview() {
       ]),
       createEl('div', { className: 'kpi-box' }, [
         createEl('div', { className: 'kpi-val', textContent: String(damAssets.length) }),
-        createEl('div', { className: 'kpi-lbl', textContent: 'DAM Assets' })
+        createEl('div', { className: 'kpi-lbl', textContent: 'DAM' })
       ])
     ])
   );
 
   // Fingerprint card
   const fpCard = createEl('div', { className: 'card' });
-  fpCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'AEM Fingerprint & Page Info' }));
+  fpCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'Fingerprint' }));
   const kv = createEl('div', { className: 'kv-list' });
   const addKv = (k, v) => {
     kv.appendChild(createEl('div', { className: 'kv-key', textContent: k }));
     kv.appendChild(createEl('div', { className: 'kv-val', textContent: v || '—' }));
   };
   addKv('Variants', detection.variants.length ? detection.variants.join(', ') : 'None');
-  addKv('Project / Site', detection.inferredProjects.length ? detection.inferredProjects.join(', ') : '—');
+  addKv('Project', detection.inferredProjects.length ? detection.inferredProjects.join(', ') : '—');
   addKv('Template', meta.templateMeta || '—');
-  addKv('Body Classes', meta.bodyClasses.length ? meta.bodyClasses.slice(0, 8).join(' ') : '—');
   addKv('Language', meta.lang || '—');
   addKv(
     'AEM Grid',
     grid.hasAemGrid
-      ? `${grid.gridCount} grids · ${grid.columnCount} cols (${grid.columnCounts.join('/') || '12'}-col${grid.breakpoints.length ? `, bp: ${grid.breakpoints.join(', ')}` : ''})`
+      ? `${grid.gridCount} grids · ${grid.columnCount} cols${grid.breakpoints.length ? ` (${grid.breakpoints.join(', ')})` : ''}`
       : grid.parsysCount > 0
       ? `Legacy parsys (${grid.parsysCount})`
-      : 'Not detected'
+      : 'None'
   );
   fpCard.appendChild(kv);
-
-  fpCard.appendChild(
-    createEl('div', { className: 'action-row', style: 'margin-top:8px;' }, [
-      createEl('button', {
-        type: 'button',
-        className: 'mini-btn',
-        textContent: 'Open Sling Lab →',
-        onClick: () => setActiveTab('sling')
-      }),
-      createEl('button', {
-        type: 'button',
-        className: 'mini-btn',
-        textContent: 'Copy Markdown',
-        onClick: () => copyText(buildMarkdownSummary(), 'Markdown summary copied')
-      })
-    ])
-  );
   els.tabOverview.appendChild(fpCard);
 
-  // Signals card
-  const sigCard = createEl('div', { className: 'card' });
-  sigCard.appendChild(
-    createEl('h2', { className: 'card-title' }, [
-      createEl('span', { textContent: 'Detection Signals' }),
+  // Signals (collapsible for clean minimal default view)
+  const sigDetails = createEl('details', { className: 'item-card', open: detection.signals.length > 0 && detection.signals.length <= 5 });
+  sigDetails.appendChild(
+    createEl('summary', {}, [
+      createEl('span', { className: 'item-name', textContent: 'Detection Signals' }),
       createEl('span', { className: 'badge badge-neutral', textContent: String(detection.signals.length) })
     ])
   );
+  const sigBody = createEl('div', { className: 'item-body' });
   if (detection.signals.length === 0) {
-    sigCard.appendChild(createEl('div', { className: 'muted-text', textContent: 'No AEM-specific signals detected.' }));
+    sigBody.appendChild(createEl('div', { className: 'muted-text', textContent: 'No AEM-specific signals detected.' }));
   } else {
     for (const s of detection.signals) {
-      sigCard.appendChild(
+      sigBody.appendChild(
         createEl('div', { className: 'signal-item' }, [
           createEl('div', {}, [
-            createEl('div', { style: 'font-weight:600;', textContent: s.label }),
+            createEl('div', { style: 'font-weight:500;', textContent: s.label }),
             createEl('div', { className: 'signal-detail', textContent: s.detail })
           ]),
           createEl('span', { className: 'badge badge-blue', textContent: `+${s.weight}` })
@@ -468,16 +694,17 @@ function renderOverview() {
       );
     }
   }
-  els.tabOverview.appendChild(sigCard);
+  sigDetails.appendChild(sigBody);
+  els.tabOverview.appendChild(sigDetails);
 
-  // Ecosystem
+  // Adobe Ecosystem
   if (detection.ecosystem.length > 0) {
     const ecoCard = createEl('div', { className: 'card' });
     ecoCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'Adobe Ecosystem' }));
     for (const eco of detection.ecosystem) {
       ecoCard.appendChild(
         createEl('div', { className: 'signal-item' }, [
-          createEl('div', { style: 'font-weight:600;', textContent: eco.name }),
+          createEl('div', { style: 'font-weight:500;', textContent: eco.name }),
           createEl('div', { className: 'signal-detail', textContent: eco.detail })
         ])
       );
@@ -548,20 +775,17 @@ function renderDeepInspector() {
       createEl('div', { className: 'empty-state' }, [
         'Click ',
         createEl('strong', { textContent: 'Inspect' }),
-        ' in the top dock (or ',
-        createEl('strong', { textContent: 'Inspect' }),
-        ' on any item in Components) to view AEM context, Box Model, Computed Styles, DOM Breadcrumb & HTML.'
+        ' above and select any element on the page to inspect its AEM context, box model, and styles.'
       ])
     );
     return;
   }
 
-  // 1. Ancestor Breadcrumb Card
+  // 1. Ancestor Breadcrumb
   const crumbCard = createEl('div', { className: 'card' });
-  crumbCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'DOM & AEM Ancestor Chain' }));
+  crumbCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'Ancestor Chain' }));
   const crumbRow = createEl('div', { className: 'breadcrumb' });
-  const tailAncestors = d.ancestors.slice(-6);
-  tailAncestors.forEach((anc) => {
+  d.ancestors.slice(-6).forEach((anc) => {
     const label = anc.isAem ? anc.aemName : `${anc.tag}${anc.firstClass ? '.' + anc.firstClass : ''}`;
     crumbRow.appendChild(
       createEl('button', {
@@ -585,11 +809,11 @@ function renderDeepInspector() {
   crumbCard.appendChild(crumbRow);
   els.inspectContainer.appendChild(crumbCard);
 
-  // 2. AEM Context & Quick Actions
+  // 2. AEM Context
   const ctxCard = createEl('div', { className: 'card' });
   ctxCard.appendChild(
     createEl('h2', { className: 'card-title' }, [
-      createEl('span', { textContent: 'Selected Element & AEM Context' }),
+      createEl('span', { textContent: 'AEM Context' }),
       badgeForKind(d.aem.kind)
     ])
   );
@@ -597,13 +821,14 @@ function renderDeepInspector() {
   const actions = createEl('div', { className: 'action-row', style: 'margin-bottom:8px;' }, [
     createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Highlight', onClick: () => highlightOnPage(d.uid, d.aem.name) }),
     createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Copy Selector', onClick: () => copyText(d.selector, 'Selector copied') }),
-    createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Copy XPath', onClick: () => copyText(d.xpath, 'XPath copied') }),
-    createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Copy HTML', onClick: () => copyText(d.outerHtml, 'HTML copied') }),
+    d.nearestAem?.resourceType
+      ? createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Copy @type', onClick: () => copyText(d.nearestAem.resourceType, '@type copied') })
+      : null,
     d.nearestAem && d.nearestAem.uid !== d.uid
       ? createEl('button', {
           type: 'button',
           className: 'mini-btn',
-          textContent: `Jump to AEM: ${d.nearestAem.name}`,
+          textContent: `Jump to ${d.nearestAem.name}`,
           onClick: () => inspectElementByUid(d.nearestAem.uid)
         })
       : null
@@ -616,35 +841,34 @@ function renderDeepInspector() {
     kv.appendChild(createEl('div', { className: 'kv-key', textContent: k }));
     kv.appendChild(createEl('div', { className: 'kv-val', textContent: String(v) }));
   };
-  addKv('Tag / ID', `<${d.tag}>${d.id ? ' #' + d.id : ''}`);
+  addKv('Element', `<${d.tag}>${d.id ? ' #' + d.id : ''}`);
   addKv('Selector', d.selector);
   addKv('Nearest AEM', d.nearestAem ? `${d.nearestAem.name} (${d.nearestAem.kind})` : 'None');
   if (d.nearestAem?.resourceType) addKv('Sling @type', d.nearestAem.resourceType);
   if (d.aem.cmpIs) addKv('data-cmp-is', d.aem.cmpIs);
   if (d.aem.gridClasses.length) addKv('AEM Grid', d.aem.gridClasses.join(' '));
-  if (d.classes.length) addKv('Classes', d.classes.join(' '));
   ctxCard.appendChild(kv);
 
   if (d.aem.dataLayer || d.nearestAem?.dataLayer) {
     const dl = d.aem.dataLayer || d.nearestAem.dataLayer;
-    ctxCard.appendChild(createEl('div', { className: 'kv-key', style: 'margin-top:8px;', textContent: 'data-cmp-data-layer:' }));
-    ctxCard.appendChild(jsonCode(dl, { className: 'json-data-layer' }));
+    ctxCard.appendChild(createEl('div', { className: 'kv-key', style: 'margin-top:8px;', textContent: 'data-cmp-data-layer' }));
+    ctxCard.appendChild(jsonCode(dl));
   }
   els.inspectContainer.appendChild(ctxCard);
 
-  // 3. Visual Box Model
+  // 3. Box Model
   const bmCard = createEl('div', { className: 'card' });
   bmCard.appendChild(
     createEl('h2', { className: 'card-title' }, [
       createEl('span', { textContent: 'Box Model' }),
-      createEl('span', { className: 'muted-text', textContent: `top:${d.boxModel.top} left:${d.boxModel.left}` })
+      createEl('span', { className: 'muted-text tabular', textContent: `${d.boxModel.width} × ${d.boxModel.height}` })
     ])
   );
   bmCard.appendChild(buildBoxModelWidget(d.boxModel));
   els.inspectContainer.appendChild(bmCard);
 
   // 4. Computed Styles
-  const styleDetails = createEl('details', { className: 'item-card', open: true });
+  const styleDetails = createEl('details', { className: 'item-card' });
   styleDetails.appendChild(
     createEl('summary', {}, [createEl('span', { className: 'item-name', textContent: 'Computed Styles' })])
   );
@@ -664,18 +888,18 @@ function renderDeepInspector() {
   styleDetails.appendChild(styleBody);
   els.inspectContainer.appendChild(styleDetails);
 
-  // 5. Data-* & HTML Attributes
-  const attrEntries = [...Object.entries(d.dataAttrs), ...Object.entries(d.htmlAttrs)];
-  if (attrEntries.length > 0) {
+  // 5. Data Attributes
+  const dataEntries = Object.entries(d.dataAttrs || {});
+  if (dataEntries.length > 0) {
     const attrDetails = createEl('details', { className: 'item-card' });
     attrDetails.appendChild(
       createEl('summary', {}, [
-        createEl('span', { className: 'item-name', textContent: `Attributes (${attrEntries.length})` })
+        createEl('span', { className: 'item-name', textContent: `Data Attributes (${dataEntries.length})` })
       ])
     );
     const attrBody = createEl('div', { className: 'item-body' });
     const akv = createEl('div', { className: 'kv-list' });
-    for (const [k, v] of attrEntries) {
+    for (const [k, v] of dataEntries) {
       akv.appendChild(createEl('div', { className: 'kv-key', textContent: k }));
       akv.appendChild(createEl('div', { className: 'kv-val', textContent: v }));
     }
@@ -683,48 +907,10 @@ function renderDeepInspector() {
     attrDetails.appendChild(attrBody);
     els.inspectContainer.appendChild(attrDetails);
   }
-
-  // 6. Direct Children (click to drill down)
-  if (d.children.length > 0) {
-    const chDetails = createEl('details', { className: 'item-card' });
-    chDetails.appendChild(
-      createEl('summary', {}, [
-        createEl('span', { className: 'item-name', textContent: `Direct Children (${d.totalChildren})` })
-      ])
-    );
-    const chBody = createEl('div', { className: 'item-body' });
-    for (const ch of d.children) {
-      chBody.appendChild(
-        createEl('div', { className: 'signal-item' }, [
-          createEl('div', { className: 'item-name', textContent: ch.isAem ? `${ch.aemName} (<${ch.tag}>)` : `<${ch.tag}>${ch.firstClass ? '.' + ch.firstClass : ''}` }),
-          createEl('button', {
-            type: 'button',
-            className: 'mini-btn',
-            textContent: 'Inspect',
-            onClick: () => inspectElementByUid(ch.uid)
-          })
-        ])
-      );
-    }
-    chDetails.appendChild(chBody);
-    els.inspectContainer.appendChild(chDetails);
-  }
-
-  // 7. Outer HTML snippet
-  const htmlDetails = createEl('details', { className: 'item-card' });
-  htmlDetails.appendChild(
-    createEl('summary', {}, [createEl('span', { className: 'item-name', textContent: 'Outer HTML' })])
-  );
-  htmlDetails.appendChild(
-    createEl('div', { className: 'item-body' }, [
-      createEl('pre', { className: 'code-block', textContent: d.outerHtml })
-    ])
-  );
-  els.inspectContainer.appendChild(htmlDetails);
 }
 
 // -----------------------------------------------------------------------------
-// Rendering: Components Tab (Tree / Grouped / Flat)
+// Rendering: Components Tab (Tree / Grouped)
 // -----------------------------------------------------------------------------
 function renderComponents() {
   if (!currentReport) return;
@@ -765,16 +951,14 @@ function renderComponents() {
         createEl('div', { className: 'tree-left' }, [
           badgeForKind(node.kind),
           createEl('span', { className: 'item-name', textContent: node.name }),
-          node.rect.width ? createEl('span', { className: 'muted-text', textContent: `${node.rect.width}×${node.rect.height}` }) : null
+          node.rect.width ? createEl('span', { className: 'muted-text tabular', textContent: `${node.rect.width}×${node.rect.height}` }) : null
         ]),
-        createEl('div', { className: 'action-row' }, [
-          createEl('button', {
-            type: 'button',
-            className: 'mini-btn',
-            textContent: 'Inspect',
-            onClick: () => inspectElementByUid(node.uid)
-          })
-        ])
+        createEl('button', {
+          type: 'button',
+          className: 'mini-btn',
+          textContent: 'Inspect',
+          onClick: () => inspectElementByUid(node.uid)
+        })
       ]);
       wrap.appendChild(row);
       if (node.children.length > 0) {
@@ -785,107 +969,69 @@ function renderComponents() {
       return wrap;
     };
 
-    for (const r of roots) els.componentList.appendChild(renderNode(r));
+    const frag = document.createDocumentFragment();
+    for (const r of roots) frag.appendChild(renderNode(r));
+    els.componentList.appendChild(frag);
     return;
   }
 
-  if (componentViewMode === 'grouped') {
-    const map = new Map();
-    for (const c of filtered) {
-      const key = `${c.kind}::${c.name}::${c.resourceType}`;
-      if (!map.has(key)) map.set(key, { name: c.name, kind: c.kind, resourceType: c.resourceType, items: [] });
-      map.get(key).items.push(c);
-    }
-    const groups = Array.from(map.values()).sort((a, b) => b.items.length - a.items.length);
-
-    for (const g of groups) {
-      const details = createEl('details', { className: 'item-card' });
-      details.appendChild(
-        createEl('summary', {}, [
-          createEl('div', { className: 'summary-main' }, [
-            createEl('div', { className: 'summary-title-row' }, [
-              badgeForKind(g.kind),
-              createEl('span', { className: 'item-name', textContent: g.name }),
-              createEl('span', { className: 'badge badge-neutral', textContent: `×${g.items.length}` })
-            ]),
-            g.resourceType ? createEl('div', { className: 'item-sub', textContent: g.resourceType }) : null
-          ])
-        ])
-      );
-      const body = createEl('div', { className: 'item-body' });
-      if (g.resourceType) {
-        body.appendChild(
-          createEl('div', { className: 'action-row' }, [
-            createEl('button', {
-              type: 'button',
-              className: 'mini-btn',
-              textContent: 'Copy @type',
-              onClick: () => copyText(g.resourceType, 'Resource type copied')
-            })
-          ])
-        );
-      }
-      for (const inst of g.items) {
-        body.appendChild(
-          createEl('div', { className: 'signal-item' }, [
-            createEl('div', { style: 'min-width:0;' }, [
-              createEl('div', { className: 'item-sub', textContent: inst.selector }),
-              inst.textPreview ? createEl('div', { className: 'signal-detail', textContent: inst.textPreview }) : null
-            ]),
-            createEl('div', { className: 'action-row' }, [
-              createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Inspect', onClick: () => inspectElementByUid(inst.uid) })
-            ])
-          ])
-        );
-      }
-      details.appendChild(body);
-      els.componentList.appendChild(details);
-    }
-    return;
-  }
-
-  // Flat List
+  // Grouped View
+  const map = new Map();
   for (const c of filtered) {
+    const key = `${c.kind}::${c.name}::${c.resourceType}`;
+    if (!map.has(key)) map.set(key, { name: c.name, kind: c.kind, resourceType: c.resourceType, items: [] });
+    map.get(key).items.push(c);
+  }
+  const groups = Array.from(map.values()).sort((a, b) => b.items.length - a.items.length);
+
+  const compFrag = document.createDocumentFragment();
+  for (const g of groups) {
     const details = createEl('details', { className: 'item-card' });
     details.appendChild(
       createEl('summary', {}, [
         createEl('div', { className: 'summary-main' }, [
           createEl('div', { className: 'summary-title-row' }, [
-            badgeForKind(c.kind),
-            createEl('span', { className: 'item-name', textContent: c.name }),
-            c.id ? createEl('span', { className: 'badge badge-neutral', textContent: `#${c.id}` }) : null
+            badgeForKind(g.kind),
+            createEl('span', { className: 'item-name', textContent: g.name }),
+            createEl('span', { className: 'badge badge-neutral', textContent: `×${g.items.length}` })
           ]),
-          createEl('div', { className: 'item-sub', textContent: c.resourceType || c.selector })
+          g.resourceType ? createEl('div', { className: 'item-sub', textContent: g.resourceType }) : null
         ])
       ])
     );
     const body = createEl('div', { className: 'item-body' });
-    body.appendChild(
-      createEl('div', { className: 'action-row' }, [
-        createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Deep Inspect', onClick: () => inspectElementByUid(c.uid) }),
-        createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Highlight', onClick: () => highlightOnPage(c.uid, c.resourceType || c.name) }),
-        c.resourceType
-          ? createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Copy @type', onClick: () => copyText(c.resourceType, '@type copied') })
-          : null
-      ])
-    );
-    const kv = createEl('div', { className: 'kv-list' });
-    const addKv = (k, v) => {
-      if (!v) return;
-      kv.appendChild(createEl('div', { className: 'kv-key', textContent: k }));
-      kv.appendChild(createEl('div', { className: 'kv-val', textContent: v }));
-    };
-    addKv('Selector', c.selector);
-    addKv('ResourceType', c.resourceType);
-    addKv('Size', `${c.rect.width} × ${c.rect.height} px`);
-    if (c.gridClasses.length) addKv('AEM Grid', c.gridClasses.join(' '));
-    body.appendChild(kv);
-    if (c.dataLayer) {
-      body.appendChild(jsonCode(c.dataLayer, { className: 'json-data-layer' }));
+    if (g.resourceType) {
+      body.appendChild(
+        createEl('div', { className: 'action-row' }, [
+          createEl('button', {
+            type: 'button',
+            className: 'mini-btn',
+            textContent: 'Copy @type',
+            onClick: () => copyText(g.resourceType, 'Resource type copied')
+          })
+        ])
+      );
+    }
+    for (const inst of g.items) {
+      body.appendChild(
+        createEl('div', { className: 'signal-item' }, [
+          createEl('div', { style: 'min-width:0;' }, [
+            createEl('div', { className: 'item-sub', textContent: inst.selector }),
+            inst.textPreview ? createEl('div', { className: 'signal-detail', textContent: inst.textPreview }) : null
+          ]),
+          createEl('button', {
+            type: 'button',
+            className: 'mini-btn',
+            textContent: 'Inspect',
+            onClick: () => inspectElementByUid(inst.uid)
+          })
+        ])
+      );
     }
     details.appendChild(body);
-    els.componentList.appendChild(details);
+    compFrag.appendChild(details);
   }
+  els.componentList.appendChild(compFrag);
 }
 
 // -----------------------------------------------------------------------------
@@ -894,30 +1040,10 @@ function renderComponents() {
 function renderClientlibs() {
   if (!currentReport) return;
   const query = (els.clientlibSearch.value || '').trim().toLowerCase();
-  const all = currentReport.clientlibs;
-  const aemOnly = all.filter((c) => c.isAemClientlib);
-
-  els.clientlibStats.textContent = '';
-  [
-    ['AEM CSS', aemOnly.filter((c) => c.type === 'css').length],
-    ['AEM JS', aemOnly.filter((c) => c.type === 'js').length],
-    ['Versioned', aemOnly.filter((c) => Boolean(c.versionHash)).length],
-    ['Blocking', aemOnly.filter((c) => c.renderBlocking).length]
-  ].forEach(([lbl, val]) => {
-    els.clientlibStats.appendChild(
-      createEl('div', { className: 'kpi-box' }, [
-        createEl('div', { className: 'kpi-val', textContent: String(val) }),
-        createEl('div', { className: 'kpi-lbl', textContent: lbl })
-      ])
-    );
-  });
-
-  const filtered = all.filter((c) => {
+  const filtered = currentReport.clientlibs.filter((c) => {
     if (clientlibFilter === 'aem' && !c.isAemClientlib) return false;
     if (clientlibFilter === 'css' && c.type !== 'css') return false;
     if (clientlibFilter === 'js' && c.type !== 'js') return false;
-    if (clientlibFilter === 'versioned' && !c.versionHash) return false;
-    if (clientlibFilter === 'blocking' && !c.renderBlocking) return false;
     if (!query) return true;
     return (
       c.pathname.toLowerCase().includes(query) ||
@@ -933,6 +1059,7 @@ function renderClientlibs() {
     return;
   }
 
+  const libFrag = document.createDocumentFragment();
   for (const c of filtered) {
     const details = createEl('details', { className: 'item-card' });
     details.appendChild(
@@ -940,9 +1067,8 @@ function renderClientlibs() {
         createEl('div', { className: 'summary-main' }, [
           createEl('div', { className: 'summary-title-row' }, [
             createEl('span', { className: `badge ${c.type === 'css' ? 'badge-blue' : 'badge-medium'}`, textContent: c.type.toUpperCase() }),
-            createEl('span', { className: `badge ${c.isAemClientlib ? 'badge-purple' : 'badge-neutral'}`, textContent: c.isAemClientlib ? c.proxyType : 'external' }),
             createEl('span', { className: 'item-name', textContent: c.category || c.pathname.split('/').pop() }),
-            c.versionHash ? createEl('span', { className: 'badge badge-high', textContent: 'versioned' }) : null,
+            c.versionHash ? createEl('span', { className: 'badge badge-high', textContent: 'hash' }) : null,
             c.renderBlocking ? createEl('span', { className: 'badge badge-red', textContent: 'blocking' }) : null
           ]),
           createEl('div', { className: 'item-sub', textContent: c.pathname })
@@ -956,10 +1082,9 @@ function renderClientlibs() {
       kv.appendChild(createEl('div', { className: 'kv-key', textContent: k }));
       kv.appendChild(createEl('div', { className: 'kv-val', textContent: String(v) }));
     };
-    addKv('Namespace', c.namespace || '—');
+    addKv('Proxy', c.isAemClientlib ? c.proxyType : 'external');
+    if (c.namespace) addKv('Namespace', c.namespace);
     addKv('Minified', c.minified ? 'Yes' : 'No');
-    if (c.versionHash) addKv('Cache Hash', `lc-${c.versionHash}-lc`);
-    addKv('Placement', c.dynamic ? 'Dynamic' : c.inHead ? '<head>' : '<body>');
     if (c.transferSize != null) addKv('Transfer', formatBytes(c.transferSize));
     if (c.durationMs != null) addKv('Duration', `${c.durationMs} ms`);
     body.appendChild(kv);
@@ -970,8 +1095,9 @@ function renderClientlibs() {
       ])
     );
     details.appendChild(body);
-    els.clientlibList.appendChild(details);
+    libFrag.appendChild(details);
   }
+  els.clientlibList.appendChild(libFrag);
 }
 
 function renderDam() {
@@ -993,6 +1119,7 @@ function renderDam() {
     return;
   }
 
+  const damFrag = document.createDocumentFragment();
   for (const a of filtered) {
     const details = createEl('details', { className: 'item-card' });
     const srcBadgeClass = a.sourceType === 'dynamic-media' ? 'badge-orange' : a.sourceType === 'coreimg' ? 'badge-teal' : 'badge-blue';
@@ -1034,20 +1161,17 @@ function renderDam() {
       ])
     );
     details.appendChild(body);
-    els.damList.appendChild(details);
+    damFrag.appendChild(details);
   }
+  els.damList.appendChild(damFrag);
 }
 
 // -----------------------------------------------------------------------------
-// Rendering: Sling Lab (JSON Selectors, URL Shortcuts, Dispatcher Audit, Data Layer)
+// Rendering: Sling Tab (JSON Selectors, AEM Shortcuts, Cache Headers, Data Layer)
 // -----------------------------------------------------------------------------
 function buildSlingUrl(suffix) {
   const { origin, basePath } = currentReport.meta;
-  const cleanBase = basePath || '';
-  if (suffix.startsWith('/')) {
-    return `${origin}${cleanBase}${suffix}`;
-  }
-  return `${origin}${cleanBase}${suffix}`;
+  return `${origin}${basePath || ''}${suffix}`;
 }
 
 async function fetchSlingEndpoint(label, url) {
@@ -1057,7 +1181,6 @@ async function fetchSlingEndpoint(label, url) {
     const start = performance.now();
     const res = await fetch(url, { credentials: 'include' });
     const elapsed = Math.round(performance.now() - start);
-    const contentType = res.headers.get('content-type') || '';
     const text = await res.text();
     let formatted = text;
     let isJson = false;
@@ -1068,7 +1191,9 @@ async function fetchSlingEndpoint(label, url) {
     } catch {
       // keep raw text
     }
-    const truncated = formatted.length > 35000 ? formatted.slice(0, 35000) + '\n\n/* ...truncated (use Open in Tab for full output) */' : formatted;
+    const truncated = formatted.length > 35000
+      ? formatted.slice(0, 35000) + '\n\n/* ...truncated (use Open Tab for full output) */'
+      : formatted;
     lastSlingFetch = {
       label,
       url,
@@ -1077,7 +1202,6 @@ async function fetchSlingEndpoint(label, url) {
       ok: res.ok,
       elapsed,
       size: text.length,
-      contentType,
       isJson,
       body: truncated,
       fullBody: formatted
@@ -1102,8 +1226,7 @@ async function fetchDispatcherHeaders() {
     const res = await fetch(currentReport.meta.url, { method: 'HEAD', credentials: 'include' });
     const interesting = [
       'x-dispatcher', 'x-cache', 'x-cache-hits', 'age', 'cache-control', 'server',
-      'via', 'x-vhost', 'x-served-by', 'cf-cache-status', 'etag', 'vary',
-      'x-aem-client-country', 'x-frame-options', 'content-security-policy'
+      'via', 'x-vhost', 'x-served-by', 'cf-cache-status', 'etag', 'vary'
     ];
     const headers = [];
     for (const [k, v] of res.headers.entries()) {
@@ -1119,49 +1242,16 @@ async function fetchDispatcherHeaders() {
   renderSlingLab();
 }
 
-async function runDispatcherExposureCheck() {
-  const { origin, basePath } = currentReport.meta;
-  const targets = [
-    { label: '.model.json', url: `${origin}${basePath}.model.json` },
-    { label: '.1.json', url: `${origin}${basePath}.1.json` },
-    { label: '.infinity.json', url: `${origin}${basePath}.infinity.json` },
-    { label: '/jcr:content.json', url: `${origin}${basePath}/jcr:content.json` },
-    { label: '/content.1.json', url: `${origin}/content.1.json` },
-    { label: '/libs/granite/core/content/login.html', url: `${origin}/libs/granite/core/content/login.html` }
-  ];
-  lastAuditResults = targets.map((t) => ({ ...t, status: 'checking' }));
-  renderSlingLab();
-
-  const results = await Promise.all(
-    targets.map(async (t) => {
-      try {
-        const res = await fetch(t.url, { method: 'HEAD', credentials: 'omit' });
-        return { ...t, status: res.status, ok: res.ok };
-      } catch {
-        return { ...t, status: 'ERR', ok: false };
-      }
-    })
-  );
-  lastAuditResults = results;
-  renderSlingLab();
-}
-
 function openModifiedUrl(modifier) {
   const u = new URL(currentReport.meta.url);
   if (modifier === 'wcmmode') {
     u.searchParams.set('wcmmode', 'disabled');
   } else if (modifier === 'debugClientLibs') {
     u.searchParams.set('debugClientLibs', 'true');
-  } else if (modifier === 'debugLayout') {
-    u.searchParams.set('debug', 'layout');
-  } else if (modifier === 'explain') {
-    u.searchParams.set('explain', 'true');
   } else if (modifier === 'editor') {
-    if (u.pathname.startsWith('/editor.html/')) {
-      u.pathname = u.pathname.replace(/^\/editor\.html/, '');
-    } else {
-      u.pathname = `/editor.html${u.pathname}`;
-    }
+    u.pathname = u.pathname.startsWith('/editor.html/')
+      ? u.pathname.replace(/^\/editor\.html/, '')
+      : `/editor.html${u.pathname}`;
   } else if (modifier === 'properties') {
     const clean = u.pathname.replace(/^\/editor\.html/, '').replace(/\.html?$/i, '');
     chrome.tabs.create({ url: `${u.origin}/mnt/overlay/wcm/core/content/sites/properties.html?item=${encodeURIComponent(clean)}` });
@@ -1174,28 +1264,105 @@ function openModifiedUrl(modifier) {
   chrome.tabs.create({ url: u.href });
 }
 
+function classifyHeader(name, value) {
+  const k = name.toLowerCase();
+  const v = String(value || '').trim();
+  if (/^(cf-cache-status|x-cache|x-cache-hits|x-fastly-cache|x-varnish-cache)$/.test(k)) {
+    const isHit = /\b(hit|revalidated)\b/i.test(v);
+    return { cat: isHit ? 'status' : 'status-warn', order: 1 };
+  }
+  if (/^(x-dispatcher|x-vhost|x-aem-|x-served-by)/.test(k)) {
+    return { cat: 'aem', order: 2 };
+  }
+  if (/^(cache-control|age|vary|etag|expires)$/.test(k)) {
+    return { cat: 'cache', order: 3 };
+  }
+  if (/^(server|via|x-cdn|x-iinfo|x-edge|x-amz-cf|x-akamai)/.test(k)) {
+    return { cat: 'cdn', order: 4 };
+  }
+  if (/^(x-frame-options|x-content-type-options|x-xss-protection|content-security-policy|strict-transport-security|referrer-policy|permissions-policy)/.test(k)) {
+    return { cat: 'sec', order: 5 };
+  }
+  return { cat: 'other', order: 6 };
+}
+
+function formatDurationSec(sec) {
+  const n = Number(sec);
+  if (!Number.isFinite(n) || n < 0) return null;
+  if (n < 60) return `${n}s`;
+  const m = Math.floor(n / 60);
+  const s = n % 60;
+  if (m < 60) return `${m}m ${s}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
+function renderHeaderValueNode(name, value) {
+  const k = name.toLowerCase();
+  const v = String(value || '').trim();
+  const wrap = createEl('div', { className: 'hdr-val' });
+
+  // Cache status pill (HIT / MISS / BYPASS / DYNAMIC)
+  if (/^(cf-cache-status|x-cache)$/.test(k)) {
+    const isHit = /\b(hit|revalidated)\b/i.test(v);
+    const isBad = /\b(miss|bypass|dynamic|expired)\b/i.test(v);
+    const cls = isHit ? 'badge-high' : isBad ? 'badge-medium' : 'badge-neutral';
+    wrap.appendChild(createEl('span', { className: `badge ${cls}`, textContent: v }));
+    return wrap;
+  }
+
+  // Age with human-readable duration hint
+  if (k === 'age') {
+    wrap.appendChild(createEl('span', { className: 'hdr-token hdr-token-info', textContent: `${v}s` }));
+    const human = formatDurationSec(v);
+    if (human && Number(v) >= 60) {
+      wrap.appendChild(createEl('span', { className: 'muted-text tabular', textContent: `(${human})` }));
+    }
+    return wrap;
+  }
+
+  // Cache-Control directive chips
+  if (k === 'cache-control') {
+    for (const part of v.split(',').map((p) => p.trim()).filter(Boolean)) {
+      let cls = 'hdr-token';
+      if (/^(public|immutable)$/i.test(part)) cls += ' hdr-token-good';
+      else if (/^(no-store|no-cache|private)$/i.test(part)) cls += ' hdr-token-bad';
+      else if (/^(max-age|s-maxage)=/i.test(part)) cls += ' hdr-token-info';
+      else if (/^stale-/i.test(part)) cls += ' hdr-token-warn';
+      wrap.appendChild(createEl('span', { className: cls, textContent: part }));
+    }
+    return wrap;
+  }
+
+  // AEM Dispatcher / CDN highlight pill
+  if (/^(x-dispatcher|x-cdn|server)$/.test(k)) {
+    const cls = k === 'x-dispatcher' ? 'badge-purple' : 'badge-teal';
+    wrap.appendChild(createEl('span', { className: `badge ${cls}`, textContent: v }));
+    return wrap;
+  }
+
+  // Vary tokens
+  if (k === 'vary') {
+    for (const part of v.split(',').map((p) => p.trim()).filter(Boolean)) {
+      wrap.appendChild(createEl('span', { className: 'hdr-token', textContent: part }));
+    }
+    return wrap;
+  }
+
+  wrap.textContent = v;
+  return wrap;
+}
+
 function renderSlingLab() {
   if (!currentReport) return;
-  const { meta, dataLayerDom } = currentReport;
+  const { dataLayerDom } = currentReport;
   els.tabSling.textContent = '';
 
-  // 1. Sling JSON & Model Selector Explorer
+  // 1. Core Sling JSON Selectors
   const jsonCard = createEl('div', { className: 'card' });
-  jsonCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'Sling JSON & Model Selectors' }));
+  jsonCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'Sling JSON' }));
 
-  const presets = [
-    '.model.json',
-    '.1.json',
-    '.2.json',
-    '.3.json',
-    '.tidy.1.json',
-    '.infinity.json',
-    '.-1.json',
-    '/jcr:content.json',
-    '/jcr:content.1.json',
-    '/jcr:content.infinity.json'
-  ];
-
+  const presets = ['.model.json', '.1.json', '.infinity.json', '/jcr:content.json'];
   const grid = createEl('div', { className: 'endpoint-grid' });
   for (const suffix of presets) {
     const url = buildSlingUrl(suffix);
@@ -1213,40 +1380,36 @@ function renderSlingLab() {
   }
   jsonCard.appendChild(grid);
 
-  // Custom selector bar
   const customInput = createEl('input', {
     type: 'text',
     className: 'search-input',
-    placeholder: 'Custom suffix (e.g. .sitemap.xml, .caas.json, /jcr:content.2.json)'
+    placeholder: 'Custom suffix (e.g. .tidy.1.json, .sitemap.xml)'
   });
-  const customRow = createEl('div', { className: 'selector-bar', style: 'margin-top:7px;' }, [
-    customInput,
-    createEl('button', {
-      type: 'button',
-      className: 'mini-btn',
-      textContent: 'Fetch',
-      onClick: () => {
-        const val = customInput.value.trim();
-        if (val) fetchSlingEndpoint(val, buildSlingUrl(val));
-      }
-    }),
-    createEl('button', {
-      type: 'button',
-      className: 'mini-btn',
-      textContent: 'Open',
-      onClick: () => {
-        const val = customInput.value.trim();
-        if (val) chrome.tabs.create({ url: buildSlingUrl(val) });
-      }
-    })
-  ]);
-  jsonCard.appendChild(customRow);
+  customInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && customInput.value.trim()) {
+      const val = customInput.value.trim();
+      fetchSlingEndpoint(val, buildSlingUrl(val));
+    }
+  });
+  jsonCard.appendChild(
+    createEl('div', { className: 'selector-bar', style: 'margin-top:6px;' }, [
+      customInput,
+      createEl('button', {
+        type: 'button',
+        className: 'mini-btn',
+        textContent: 'Fetch',
+        onClick: () => {
+          const val = customInput.value.trim();
+          if (val) fetchSlingEndpoint(val, buildSlingUrl(val));
+        }
+      })
+    ])
+  );
 
-  // Fetch Result Preview
   if (lastSlingFetch) {
-    const resWrap = createEl('div', { style: 'margin-top:9px; display:flex; flex-direction:column; gap:6px;' });
+    const resWrap = createEl('div', { style: 'margin-top:8px; display:flex; flex-direction:column; gap:6px;' });
     if (lastSlingFetch.loading) {
-      resWrap.appendChild(createEl('div', { className: 'muted-text', textContent: `Fetching ${lastSlingFetch.url}...` }));
+      resWrap.appendChild(createEl('div', { className: 'muted-text', textContent: `Fetching ${lastSlingFetch.label}...` }));
     } else if (lastSlingFetch.error) {
       resWrap.appendChild(createEl('div', { className: 'badge badge-red', textContent: `Error: ${lastSlingFetch.error}` }));
     } else {
@@ -1254,93 +1417,87 @@ function renderSlingLab() {
       resWrap.appendChild(
         createEl('div', { className: 'action-row', style: 'align-items:center;' }, [
           createEl('span', { className: `badge ${statusCls}`, textContent: `HTTP ${lastSlingFetch.status}` }),
-          createEl('span', { className: 'muted-text', textContent: `${formatBytes(lastSlingFetch.size)} · ${lastSlingFetch.elapsed}ms` }),
-          createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Open Tab', onClick: () => chrome.tabs.create({ url: lastSlingFetch.url }) }),
+          createEl('span', { className: 'muted-text tabular', textContent: `${formatBytes(lastSlingFetch.size)} · ${lastSlingFetch.elapsed}ms` }),
+          createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Open', onClick: () => chrome.tabs.create({ url: lastSlingFetch.url }) }),
           createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Copy', onClick: () => copyText(lastSlingFetch.fullBody, 'Response copied') })
         ])
       );
-      resWrap.appendChild(lastSlingFetch.isJson ? jsonCode(lastSlingFetch.body || '(empty response)') : createEl('pre', { className: 'code-block', textContent: lastSlingFetch.body || '(empty response)' }));
+      resWrap.appendChild(
+        lastSlingFetch.isJson
+          ? jsonCode(lastSlingFetch.body || '(empty)')
+          : createEl('pre', { className: 'code-block', textContent: lastSlingFetch.body || '(empty)' })
+      );
     }
     jsonCard.appendChild(resWrap);
   }
   els.tabSling.appendChild(jsonCard);
 
-  // 2. AEM Dev & Author Secret Shortcuts
+  // 2. AEM Shortcuts
   const modesCard = createEl('div', { className: 'card' });
-  modesCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'AEM Modes & URL Shortcuts' }));
+  modesCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'AEM Shortcuts' }));
   modesCard.appendChild(
     createEl('div', { className: 'action-row' }, [
       createEl('button', { type: 'button', className: 'mini-btn', textContent: '?wcmmode=disabled', onClick: () => openModifiedUrl('wcmmode') }),
       createEl('button', { type: 'button', className: 'mini-btn', textContent: '?debugClientLibs=true', onClick: () => openModifiedUrl('debugClientLibs') }),
-      createEl('button', { type: 'button', className: 'mini-btn', textContent: '?debug=layout', onClick: () => openModifiedUrl('debugLayout') }),
       createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Toggle /editor.html', onClick: () => openModifiedUrl('editor') }),
       createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Page Properties', onClick: () => openModifiedUrl('properties') }),
-      createEl('button', { type: 'button', className: 'mini-btn', textContent: 'CRX/DE Lite', onClick: () => openModifiedUrl('crxde') })
+      createEl('button', { type: 'button', className: 'mini-btn', textContent: 'CRX/DE', onClick: () => openModifiedUrl('crxde') })
     ])
   );
   els.tabSling.appendChild(modesCard);
 
-  // 3. Dispatcher & CDN Headers + Security Exposure Audit
+  // 3. Cache / Dispatcher Headers
   const dispCard = createEl('div', { className: 'card' });
-  dispCard.appendChild(createEl('h2', { className: 'card-title', textContent: 'Dispatcher, CDN & Exposure Check' }));
   dispCard.appendChild(
-    createEl('div', { className: 'action-row' }, [
-      createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Inspect Cache/CDN Headers', onClick: fetchDispatcherHeaders }),
-      createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Run Dispatcher Exposure Check', onClick: runDispatcherExposureCheck })
+    createEl('h2', { className: 'card-title' }, [
+      createEl('span', { textContent: 'Cache & CDN Headers' }),
+      createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Fetch HEAD', onClick: fetchDispatcherHeaders })
     ])
   );
-
   if (lastHeadersResult) {
     if (lastHeadersResult.loading) {
-      dispCard.appendChild(createEl('div', { className: 'muted-text', style: 'margin-top:7px;', textContent: 'Fetching HEAD response headers...' }));
+      dispCard.appendChild(createEl('div', { className: 'muted-text', textContent: 'Fetching response headers...' }));
     } else if (lastHeadersResult.error) {
-      dispCard.appendChild(createEl('div', { className: 'badge badge-red', style: 'margin-top:7px;', textContent: lastHeadersResult.error }));
+      dispCard.appendChild(createEl('div', { className: 'badge badge-red', textContent: lastHeadersResult.error }));
     } else if (lastHeadersResult.headers.length === 0) {
-      dispCard.appendChild(createEl('div', { className: 'muted-text', style: 'margin-top:7px;', textContent: `HTTP ${lastHeadersResult.status} — No cache/custom headers exposed.` }));
+      dispCard.appendChild(createEl('div', { className: 'muted-text', textContent: `HTTP ${lastHeadersResult.status} — No cache headers exposed.` }));
     } else {
-      const hkv = createEl('div', { className: 'kv-list', style: 'margin-top:8px;' });
-      for (const [k, v] of lastHeadersResult.headers) {
-        hkv.appendChild(createEl('div', { className: 'kv-key', textContent: k }));
-        hkv.appendChild(createEl('div', { className: 'kv-val', textContent: v }));
-      }
-      dispCard.appendChild(hkv);
-    }
-  }
+      const sorted = [...lastHeadersResult.headers]
+        .map(([k, v]) => ({ k, v, ...classifyHeader(k, v) }))
+        .sort((a, b) => a.order - b.order || a.k.localeCompare(b.k));
 
-  if (lastAuditResults) {
-    const auditWrap = createEl('div', { style: 'margin-top:8px;' });
-    for (const item of lastAuditResults) {
-      const badgeCls =
-        item.status === 'checking'
-          ? 'badge-neutral'
-          : item.ok
-          ? 'badge-red'
-          : 'badge-high';
-      const badgeText =
-        item.status === 'checking'
-          ? '...'
-          : item.ok
-          ? `Exposed (${item.status})`
-          : `Blocked (${item.status})`;
-      auditWrap.appendChild(
-        createEl('div', { className: 'signal-item' }, [
-          createEl('span', { className: 'item-name', textContent: item.label }),
-          createEl('span', { className: `badge ${badgeCls}`, textContent: badgeText })
+      dispCard.appendChild(
+        createEl('div', { className: 'hdr-legend' }, [
+          createEl('span', { className: 'hdr-legend-item' }, [createEl('span', { className: 'hdr-dot hdr-dot-status' }), 'Status']),
+          createEl('span', { className: 'hdr-legend-item' }, [createEl('span', { className: 'hdr-dot hdr-dot-aem' }), 'AEM']),
+          createEl('span', { className: 'hdr-legend-item' }, [createEl('span', { className: 'hdr-dot hdr-dot-cache' }), 'Cache']),
+          createEl('span', { className: 'hdr-legend-item' }, [createEl('span', { className: 'hdr-dot hdr-dot-cdn' }), 'CDN']),
+          createEl('span', { className: 'hdr-legend-item' }, [createEl('span', { className: 'hdr-dot hdr-dot-sec' }), 'Security'])
         ])
       );
+
+      const list = createEl('div', { className: 'hdr-list' });
+      for (const item of sorted) {
+        list.appendChild(
+          createEl('div', { className: 'hdr-row', 'data-cat': item.cat }, [
+            createEl('div', { className: 'hdr-key', textContent: item.k }),
+            renderHeaderValueNode(item.k, item.v)
+          ])
+        );
+      }
+      dispCard.appendChild(list);
     }
-    dispCard.appendChild(auditWrap);
   }
   els.tabSling.appendChild(dispCard);
 
-  // 4. Data Layer & HTML Comments / Meta (Collapsible)
+  // 4. Data Layer
   const dlCard = createEl('details', { className: 'item-card' });
   dlCard.appendChild(
     createEl('summary', {}, [
-      createEl('span', { className: 'item-name', textContent: 'window.adobeDataLayer (Runtime)' }),
+      createEl('span', { className: 'item-name', textContent: 'window.adobeDataLayer' }),
       createEl('span', {
         className: `badge ${runtimeGlobals?.hasAdobeDataLayer ? 'badge-high' : 'badge-neutral'}`,
-        textContent: runtimeGlobals?.hasAdobeDataLayer ? `${runtimeGlobals.adobeDataLayerLength} items` : 'Not found'
+        textContent: runtimeGlobals?.hasAdobeDataLayer ? `${runtimeGlobals.adobeDataLayerLength} items` : 'None'
       })
     ])
   );
@@ -1355,16 +1512,14 @@ function renderSlingLab() {
   dlCard.appendChild(dlBody);
   els.tabSling.appendChild(dlCard);
 
-  const domDlCard = createEl('details', { className: 'item-card' });
-  domDlCard.appendChild(
-    createEl('summary', {}, [
-      createEl('span', { className: 'item-name', textContent: `DOM data-cmp-data-layer (${dataLayerDom.length})` })
-    ])
-  );
-  const domDlBody = createEl('div', { className: 'item-body' });
-  if (dataLayerDom.length === 0) {
-    domDlBody.appendChild(createEl('div', { className: 'muted-text', textContent: 'No data-cmp-data-layer attributes found.' }));
-  } else {
+  if (dataLayerDom.length > 0) {
+    const domDlCard = createEl('details', { className: 'item-card' });
+    domDlCard.appendChild(
+      createEl('summary', {}, [
+        createEl('span', { className: 'item-name', textContent: `DOM data-cmp-data-layer (${dataLayerDom.length})` })
+      ])
+    );
+    const domDlBody = createEl('div', { className: 'item-body' });
     for (const entry of dataLayerDom.slice(0, 50)) {
       domDlBody.appendChild(
         createEl('div', { className: 'signal-item' }, [
@@ -1376,32 +1531,9 @@ function renderSlingLab() {
         ])
       );
     }
+    domDlCard.appendChild(domDlBody);
+    els.tabSling.appendChild(domDlCard);
   }
-  domDlCard.appendChild(domDlBody);
-  els.tabSling.appendChild(domDlCard);
-
-  const metaCard = createEl('details', { className: 'item-card' });
-  metaCard.appendChild(
-    createEl('summary', {}, [
-      createEl('span', { className: 'item-name', textContent: `Meta Tags (${meta.metaTags.length}) & HTML Comments (${meta.htmlComments.length})` })
-    ])
-  );
-  const metaBody = createEl('div', { className: 'item-body' });
-  const mkv = createEl('div', { className: 'kv-list' });
-  if (meta.canonical) {
-    mkv.appendChild(createEl('div', { className: 'kv-key', textContent: 'canonical' }));
-    mkv.appendChild(createEl('div', { className: 'kv-val', textContent: meta.canonical }));
-  }
-  for (const m of meta.metaTags) {
-    mkv.appendChild(createEl('div', { className: 'kv-key', textContent: m.name }));
-    mkv.appendChild(createEl('div', { className: 'kv-val', textContent: m.content }));
-  }
-  metaBody.appendChild(mkv);
-  if (meta.htmlComments.length > 0) {
-    metaBody.appendChild(createEl('pre', { className: 'code-block', textContent: meta.htmlComments.map((c) => `<!-- ${c} -->`).join('\n') }));
-  }
-  metaCard.appendChild(metaBody);
-  els.tabSling.appendChild(metaCard);
 }
 
 // -----------------------------------------------------------------------------
@@ -1423,7 +1555,6 @@ async function clearHighlight() {
   try {
     await sendToTab(currentTabId, { type: 'AEM_CLEAR_HIGHLIGHT' });
     els.btnClearHighlight.classList.add('hidden');
-    els.selectorResult.classList.add('hidden');
   } catch {
     // ignore
   }
@@ -1441,10 +1572,10 @@ async function toggleAllOverlay() {
   if (!currentTabId || !currentReport) return;
   overlayEnabled = !overlayEnabled;
   els.btnOverlay.setAttribute('aria-pressed', String(overlayEnabled));
-  els.outlineLayerBar.classList.toggle('hidden', !overlayEnabled);
+  els.outlineLayerBar.classList.toggle('hidden', !overlayEnabled || els.outlineLayerChips.children.length === 0);
   try {
     await pushOutlineLayersToPage();
-    showToast(overlayEnabled ? 'Component outlines ON' : 'Component outlines OFF');
+    showToast(overlayEnabled ? 'Outlines ON' : 'Outlines OFF');
   } catch {
     overlayEnabled = false;
     els.btnOverlay.setAttribute('aria-pressed', 'false');
@@ -1458,7 +1589,7 @@ async function toggleGridOverlay() {
   els.btnGrid.setAttribute('aria-pressed', String(gridEnabled));
   try {
     await sendToTab(currentTabId, { type: 'AEM_TOGGLE_GRID_OVERLAY', enabled: gridEnabled });
-    showToast(gridEnabled ? 'AEM Grid overlay ON' : 'AEM Grid overlay OFF');
+    showToast(gridEnabled ? 'Grid overlay ON' : 'Grid overlay OFF');
   } catch {
     gridEnabled = false;
     els.btnGrid.setAttribute('aria-pressed', 'false');
@@ -1467,68 +1598,15 @@ async function toggleGridOverlay() {
 
 async function togglePicker() {
   if (!currentTabId || !currentReport) return;
-  if (rulerEnabled) {
-    rulerEnabled = false;
-    els.btnRuler.setAttribute('aria-pressed', 'false');
-    try { await sendToTab(currentTabId, { type: 'AEM_TOGGLE_RULER', enabled: false }); } catch { /* tab may have navigated */ }
-  }
   pickerEnabled = !pickerEnabled;
   els.btnPick.setAttribute('aria-pressed', String(pickerEnabled));
   try {
     await sendToTab(currentTabId, { type: 'AEM_TOGGLE_PICKER', enabled: pickerEnabled });
-    if (pickerEnabled) showToast('Hover to preview Box Model • Click to inspect (Esc to exit)');
+    if (pickerEnabled) showToast('Click any element on page (Esc to cancel)');
   } catch {
     pickerEnabled = false;
     els.btnPick.setAttribute('aria-pressed', 'false');
   }
-}
-
-async function toggleRuler() {
-  if (!currentTabId || !currentReport) return;
-  if (pickerEnabled) {
-    pickerEnabled = false;
-    els.btnPick.setAttribute('aria-pressed', 'false');
-    try { await sendToTab(currentTabId, { type: 'AEM_TOGGLE_PICKER', enabled: false }); } catch { /* tab may have navigated */ }
-  }
-  rulerEnabled = !rulerEnabled;
-  els.btnRuler.setAttribute('aria-pressed', String(rulerEnabled));
-  try {
-    await sendToTab(currentTabId, { type: 'AEM_TOGGLE_RULER', enabled: rulerEnabled });
-    if (rulerEnabled) showToast('Ruler ON: Click to pin & measure distance, or Drag a box (Esc to exit)');
-  } catch {
-    rulerEnabled = false;
-    els.btnRuler.setAttribute('aria-pressed', 'false');
-  }
-}
-
-async function runSelectorTest() {
-  if (!currentTabId) return;
-  const sel = els.selectorTester.value.trim();
-  const res = await sendToTab(currentTabId, { type: 'AEM_HIGHLIGHT_SELECTOR', selector: sel });
-  els.selectorResult.classList.remove('hidden');
-  if (res?.ok) {
-    els.selectorResult.textContent = sel ? `Highlighted ${res.count} matching element(s) on page.` : 'Cleared selector highlights.';
-    if (res.count > 0) els.btnClearHighlight.classList.remove('hidden');
-  } else {
-    els.selectorResult.textContent = `Invalid selector: ${res?.error || 'syntax error'}`;
-  }
-}
-
-function buildMarkdownSummary() {
-  const r = currentReport;
-  if (!r) return '';
-  const aemLibs = r.clientlibs.filter((c) => c.isAemClientlib);
-  return [
-    `# AEM Live-Site Inspection Report`,
-    `- **URL:** ${r.meta.url}`,
-    `- **AEM Detection:** ${r.detection.confidence.toUpperCase()} (${r.detection.score}%)`,
-    `- **Variants:** ${r.detection.variants.join(', ') || 'None'}`,
-    `- **Projects:** ${r.detection.inferredProjects.join(', ') || '—'}`,
-    `- **Template:** ${r.meta.templateMeta || '—'}`,
-    `- **Components:** ${r.components.length} (${r.componentSummary.length} unique)`,
-    `- **AEM Clientlibs:** ${aemLibs.length}`,
-    `- **DAM Assets:** ${r.damAssets.length}`
-  ].join('\n');
 }
 
 function exportJsonReport() {
@@ -1566,17 +1644,14 @@ document.querySelectorAll('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));
 });
 
+els.btnTheme.addEventListener('click', toggleTheme);
+els.btnWindowMode.addEventListener('click', switchWindowMode);
 els.btnScan.addEventListener('click', scanCurrentTab);
 els.btnExport.addEventListener('click', exportJsonReport);
 els.btnPick.addEventListener('click', togglePicker);
-els.btnRuler.addEventListener('click', toggleRuler);
 els.btnOverlay.addEventListener('click', toggleAllOverlay);
 els.btnGrid.addEventListener('click', toggleGridOverlay);
 els.btnClearHighlight.addEventListener('click', clearHighlight);
-els.btnTestSelector.addEventListener('click', runSelectorTest);
-els.selectorTester.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') runSelectorTest();
-});
 
 els.outlineLayerChips.addEventListener('click', async (e) => {
   const chip = e.target.closest('.chip');
@@ -1592,7 +1667,19 @@ els.outlineLayerChips.addEventListener('click', async (e) => {
   if (overlayEnabled) await pushOutlineLayersToPage();
 });
 
-els.componentSearch.addEventListener('input', renderComponents);
+function rafCoalesce(fn) {
+  let pending = false;
+  return () => {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      fn();
+    });
+  };
+}
+
+els.componentSearch.addEventListener('input', rafCoalesce(renderComponents));
 els.componentFilters.addEventListener('click', (e) => {
   const chip = e.target.closest('.chip');
   if (!chip) return;
@@ -1609,7 +1696,7 @@ els.componentViewMode.addEventListener('click', (e) => {
   renderComponents();
 });
 
-els.clientlibSearch.addEventListener('input', renderClientlibs);
+els.clientlibSearch.addEventListener('input', rafCoalesce(renderClientlibs));
 els.clientlibFilters.addEventListener('click', (e) => {
   const chip = e.target.closest('.chip');
   if (!chip) return;
@@ -1618,7 +1705,7 @@ els.clientlibFilters.addEventListener('click', (e) => {
   renderClientlibs();
 });
 
-els.damSearch.addEventListener('input', renderDam);
+els.damSearch.addEventListener('input', rafCoalesce(renderDam));
 els.damFilters.addEventListener('click', (e) => {
   const chip = e.target.closest('.chip');
   if (!chip) return;
@@ -1627,15 +1714,13 @@ els.damFilters.addEventListener('click', (e) => {
   renderDam();
 });
 
-// Callbacks from content script
-chrome.runtime.onMessage.addListener((msg) => {
-  if (!msg || typeof msg.type !== 'string') return;
+// Messages from content script & service worker
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || typeof msg.type !== 'string') return false;
+
   if (msg.type === 'AEM_PICKER_STOPPED') {
     pickerEnabled = false;
     els.btnPick.setAttribute('aria-pressed', 'false');
-  } else if (msg.type === 'AEM_RULER_STOPPED') {
-    rulerEnabled = false;
-    els.btnRuler.setAttribute('aria-pressed', 'false');
   } else if (msg.type === 'AEM_ELEMENT_INSPECTED' && msg.detail) {
     pickerEnabled = false;
     els.btnPick.setAttribute('aria-pressed', 'false');
@@ -1643,14 +1728,66 @@ chrome.runtime.onMessage.addListener((msg) => {
     els.btnClearHighlight.classList.remove('hidden');
     setActiveTab('inspect');
     renderDeepInspector();
+  } else if (msg.type === 'AEM_SWITCH_TARGET_TAB' && isWindowMode) {
+    targetTabId = msg.tabId || null;
+    targetWindowId = msg.windowId || targetWindowId;
+    scanCurrentTab();
+    sendResponse({ ok: true });
+  }
+
+  return false;
+});
+
+// Sync theme changes from Options page
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'local' && changes.colorScheme) {
+    applyColorScheme(changes.colorScheme.newValue || 'system');
   }
 });
 
-if (!requestedTabId) {
-  chrome.tabs.onActivated.addListener(() => scanCurrentTab());
-  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (tabId === currentTabId && changeInfo.status === 'complete') scanCurrentTab();
-  });
+// Tab tracking — works cleanly in BOTH Integrated Side Panel and Separate Window modes
+chrome.tabs.onActivated.addListener(async (activeInfo) => {
+  if (!isWindowMode) {
+    if (myWindowId == null || activeInfo.windowId === myWindowId) {
+      scanCurrentTab();
+    }
+    return;
+  }
+  if (activeInfo.windowId === myWindowId) return;
+  try {
+    const win = await chrome.windows.get(activeInfo.windowId);
+    if (win.type === 'normal') {
+      targetTabId = activeInfo.tabId;
+      targetWindowId = activeInfo.windowId;
+      scanCurrentTab();
+    }
+  } catch {
+    // ignore
+  }
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (tabId === currentTabId && changeInfo.status === 'complete') {
+    scanCurrentTab();
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  if (currentTabId) {
+    clearPageTools(currentTabId).catch(() => {});
+  }
+});
+
+// Boot
+async function init() {
+  initWindowModeButton();
+  const [win, stored] = await Promise.all([
+    chrome.windows.getCurrent().catch(() => null),
+    chrome.storage.local.get({ colorScheme: 'system' })
+  ]);
+  myWindowId = win?.id ?? null;
+  if (stored.colorScheme) applyColorScheme(stored.colorScheme);
+  await scanCurrentTab();
 }
 
-scanCurrentTab();
+init();

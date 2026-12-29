@@ -2,7 +2,8 @@
   "manifest_version": 3,
   "name": "AEM Toolkit",
   "version": "2.0.0",
-  "description": "Inspect live Adobe Experience Manager (AEM) websites: detect AEM signals, Core Components, clientlibs, DAM assets, data layers, and layout grids.",
+  "author": "Tran Huu Nhan",
+  "description": "Personal AEM developer tool by Tran Huu Nhan for production debugging: inspect live AEM signals, Core Components, clientlibs, DAM assets, Sling JSON, cache headers, and layout grids.",
   "permissions": [
     "sidePanel",
     "windows",

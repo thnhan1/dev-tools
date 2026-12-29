@@ -1,56 +1,107 @@
-// Always open AEM Toolkit as a real standalone browser window.
-// Do not use chrome.sidePanel: it keeps the UI attached to the current page.
-let toolkitWindowId = null;
-const toolkitPage = chrome.runtime.getURL('sidepanel/sidepanel.html');
-const defaultSettings = { separateWindow: true };
+const TOOLKIT_PAGE = chrome.runtime.getURL('sidepanel/sidepanel.html');
+const DEFAULT_SETTINGS = { separateWindow: false };
 
-async function findExistingToolkitWindow() {
-  const windows = await chrome.windows.getAll({ populate: true });
-  return windows.find((win) => win.tabs?.some((tab) => tab.url?.startsWith(toolkitPage))) || null;
+async function syncPanelBehavior(separateWindow) {
+  const value = typeof separateWindow === 'boolean'
+    ? separateWindow
+    : (await chrome.storage.local.get(DEFAULT_SETTINGS)).separateWindow;
+  await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: !value });
 }
 
-chrome.action.onClicked.addListener(async (sourceTab) => {
-  const settings = await chrome.storage.local.get(defaultSettings);
-  if (!settings.separateWindow) {
-    await chrome.sidePanel.open({ windowId: sourceTab.windowId });
-    return;
-  }
+async function findExistingToolkitWindow() {
+  const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
+  return windows.find((win) => win.tabs?.some((tab) => tab.url?.startsWith(TOOLKIT_PAGE))) || null;
+}
 
-  const url = `${toolkitPage}?tabId=${encodeURIComponent(sourceTab?.id || '')}`;
-
-  let existing = null;
-  if (toolkitWindowId !== null) {
+async function closeExistingToolkitWindow() {
+  const existing = await findExistingToolkitWindow();
+  if (existing?.id) {
     try {
-      existing = await chrome.windows.get(toolkitWindowId, { populate: true });
+      await chrome.windows.remove(existing.id);
     } catch {
-      toolkitWindowId = null;
+      // Window may already be closed.
     }
   }
-  existing ||= await findExistingToolkitWindow();
+}
 
+async function openOrFocusToolkitWindow(sourceTabId, sourceWindowId) {
+  const params = new URLSearchParams({ mode: 'window' });
+  if (sourceTabId) params.set('tabId', String(sourceTabId));
+  if (sourceWindowId) params.set('windowId', String(sourceWindowId));
+  const url = `${TOOLKIT_PAGE}?${params.toString()}`;
+
+  const existing = await findExistingToolkitWindow();
   if (existing?.id) {
-    toolkitWindowId = existing.id;
-    const toolkitTab = existing.tabs?.find((tab) => tab.url?.startsWith(toolkitPage));
-    if (toolkitTab?.id) await chrome.tabs.update(toolkitTab.id, { url });
+    const toolkitTab = existing.tabs?.find((tab) => tab.url?.startsWith(TOOLKIT_PAGE));
+    if (toolkitTab?.id) {
+      try {
+        await chrome.tabs.sendMessage(toolkitTab.id, {
+          type: 'AEM_SWITCH_TARGET_TAB',
+          tabId: sourceTabId || null,
+          windowId: sourceWindowId || null
+        });
+      } catch {
+        await chrome.tabs.update(toolkitTab.id, { url });
+      }
+    }
     await chrome.windows.update(existing.id, { focused: true, state: 'normal' });
     return;
   }
 
-  const created = await chrome.windows.create({
+  await chrome.windows.create({
     url,
     type: 'popup',
-    width: 560,
-    height: 860,
+    width: 480,
+    height: 820,
     focused: true
   });
-  toolkitWindowId = created.id;
+}
+
+// Only fires when openPanelOnActionClick is false (Separate Window mode).
+chrome.action.onClicked.addListener(async (sourceTab) => {
+  const { separateWindow } = await chrome.storage.local.get(DEFAULT_SETTINGS);
+  if (!separateWindow) {
+    // Re-sync behavior in case it drifted.
+    await syncPanelBehavior(false);
+    return;
+  }
+  await openOrFocusToolkitWindow(sourceTab?.id || null, sourceTab?.windowId || null);
 });
 
-chrome.windows.onRemoved.addListener((windowId) => {
-  if (windowId === toolkitWindowId) toolkitWindowId = null;
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (!msg || typeof msg.type !== 'string') return false;
+
+  if (msg.type === 'AEM_OPEN_SEPARATE_WINDOW') {
+    (async () => {
+      await chrome.storage.local.set({ separateWindow: true });
+      await syncPanelBehavior(true);
+      await openOrFocusToolkitWindow(msg.tabId || null, msg.windowId || null);
+      sendResponse({ ok: true });
+    })().catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  return false;
+});
+
+chrome.storage.onChanged.addListener(async (changes, areaName) => {
+  if (areaName !== 'local' || !changes.separateWindow) return;
+  const separateWindow = Boolean(changes.separateWindow.newValue);
+  await syncPanelBehavior(separateWindow);
+  if (!separateWindow) {
+    await closeExistingToolkitWindow();
+  }
 });
 
 chrome.runtime.onInstalled.addListener(async () => {
-  const current = await chrome.storage.local.get(defaultSettings);
-  await chrome.storage.local.set({ separateWindow: current.separateWindow });
+  const current = await chrome.storage.local.get(DEFAULT_SETTINGS);
+  await chrome.storage.local.set({ separateWindow: Boolean(current.separateWindow) });
+  await syncPanelBehavior(Boolean(current.separateWindow));
 });
+
+chrome.runtime.onStartup.addListener(async () => {
+  await syncPanelBehavior();
+});
+
+// Keep panel behavior synced whenever the service worker wakes up.
+syncPanelBehavior().catch(() => {});
