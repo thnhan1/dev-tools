@@ -566,6 +566,21 @@ details.item-card:not([open])::details-content { block-size: 0; }
   word-break: break-word;
 }
 
+/* Lightweight JSON syntax highlighting. */
+.json-code .json-key { color: #2563eb; }
+.json-code .json-string { color: #059669; }
+.json-code .json-number { color: #d97706; }
+.json-code .json-boolean { color: #7c3aed; font-weight: 650; }
+.json-code .json-null { color: #db2777; font-style: italic; }
+.json-code .json-punctuation { color: var(--muted); }
+@media (prefers-color-scheme: dark) {
+  .json-code .json-key { color: #7db3ff; }
+  .json-code .json-string { color: #6ee7b7; }
+  .json-code .json-number { color: #fbbf24; }
+  .json-code .json-boolean { color: #c4b5fd; }
+  .json-code .json-null { color: #f9a8d4; }
+}
+
 /* Tree View */
 .tree-node {
   display: flex;

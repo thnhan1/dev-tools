@@ -1,16 +1,28 @@
-// Open the AEM Toolkit side panel when the toolbar icon is clicked.
-async function configureSidePanel() {
-  try {
-    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
-  } catch (err) {
-    console.error('[AEM Toolkit] setPanelBehavior failed:', err);
-  }
-}
+// Open AEM Toolkit in a standalone popup window so it is not attached to a page.
+let toolkitWindowId = null;
 
-chrome.runtime.onInstalled.addListener(() => {
-  configureSidePanel();
+chrome.action.onClicked.addListener(async (tab) => {
+  const url = chrome.runtime.getURL(`sidepanel/sidepanel.html?tabId=${tab?.id || ''}`);
+
+  if (toolkitWindowId !== null) {
+    try {
+      await chrome.windows.update(toolkitWindowId, { focused: true });
+      return;
+    } catch {
+      toolkitWindowId = null;
+    }
+  }
+
+  const win = await chrome.windows.create({
+    url,
+    type: 'popup',
+    width: 520,
+    height: 820,
+    focused: true
+  });
+  toolkitWindowId = win.id;
 });
 
-chrome.runtime.onStartup.addListener(() => {
-  configureSidePanel();
+chrome.windows.onRemoved.addListener((windowId) => {
+  if (windowId === toolkitWindowId) toolkitWindowId = null;
 });

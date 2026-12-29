@@ -4,6 +4,7 @@ let currentReport = null;
 let runtimeGlobals = null;
 let currentInspectedDetail = null;
 let activeTab = 'overview';
+const requestedTabId = Number(new URLSearchParams(location.search).get('tabId')) || null;
 
 // Filter & Tool states
 let componentKindFilter = 'all';
@@ -128,6 +129,23 @@ function isInspectableUrl(url) {
   return typeof url === 'string' && (url.startsWith('http://') || url.startsWith('https://'));
 }
 
+// Render JSON as real token nodes instead of plain text for easy scanning.
+function jsonCode(value, options = {}) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  const pre = createEl('pre', { className: `code-block json-code ${options.className || ''}` });
+  const tokenRe = /("(?:\\.|[^"\\])*")(?=\s*:)|("(?:\\.|[^"\\])*")|(-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b)|(\btrue\b|\bfalse\b)|(\bnull\b)|(\{|\}|\[|\]|,|:)/g;
+  let last = 0;
+  let match;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > last) pre.appendChild(document.createTextNode(text.slice(last, match.index)));
+    const cls = match[1] ? 'json-key' : match[2] ? 'json-string' : match[3] ? 'json-number' : match[4] ? 'json-boolean' : match[5] ? 'json-null' : 'json-punctuation';
+    pre.appendChild(createEl('span', { className: cls, textContent: match[0] }));
+    last = tokenRe.lastIndex;
+  }
+  if (last < text.length) pre.appendChild(document.createTextNode(text.slice(last)));
+  return pre;
+}
+
 // -----------------------------------------------------------------------------
 // Page Communication & Scanning
 // -----------------------------------------------------------------------------
@@ -181,7 +199,14 @@ function readMainWorldAemGlobals() {
 }
 
 async function getActiveTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (requestedTabId) {
+    try {
+      return await chrome.tabs.get(requestedTabId);
+    } catch {
+      // Fall back to the active tab if the originating tab was closed.
+    }
+  }
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
   return tab || null;
 }
 
@@ -583,7 +608,7 @@ function renderDeepInspector() {
   if (d.aem.dataLayer || d.nearestAem?.dataLayer) {
     const dl = d.aem.dataLayer || d.nearestAem.dataLayer;
     ctxCard.appendChild(createEl('div', { className: 'kv-key', style: 'margin-top:8px;', textContent: 'data-cmp-data-layer:' }));
-    ctxCard.appendChild(createEl('pre', { className: 'code-block', style: 'margin-top:4px;', textContent: JSON.stringify(dl, null, 2) }));
+    ctxCard.appendChild(jsonCode(dl, { className: 'json-data-layer' }));
   }
   els.inspectContainer.appendChild(ctxCard);
 
@@ -836,7 +861,7 @@ function renderComponents() {
     if (c.gridClasses.length) addKv('AEM Grid', c.gridClasses.join(' '));
     body.appendChild(kv);
     if (c.dataLayer) {
-      body.appendChild(createEl('pre', { className: 'code-block', textContent: JSON.stringify(c.dataLayer, null, 2) }));
+      body.appendChild(jsonCode(c.dataLayer, { className: 'json-data-layer' }));
     }
     details.appendChild(body);
     els.componentList.appendChild(details);
@@ -1214,7 +1239,7 @@ function renderSlingLab() {
           createEl('button', { type: 'button', className: 'mini-btn', textContent: 'Copy', onClick: () => copyText(lastSlingFetch.fullBody, 'Response copied') })
         ])
       );
-      resWrap.appendChild(createEl('pre', { className: 'code-block', textContent: lastSlingFetch.body || '(empty response)' }));
+      resWrap.appendChild(lastSlingFetch.isJson ? jsonCode(lastSlingFetch.body || '(empty response)') : createEl('pre', { className: 'code-block', textContent: lastSlingFetch.body || '(empty response)' }));
     }
     jsonCard.appendChild(resWrap);
   }
@@ -1303,7 +1328,7 @@ function renderSlingLab() {
   if (runtimeGlobals?.hasAdobeDataLayer) {
     const payload = runtimeGlobals.adobeDataLayerState || runtimeGlobals.adobeDataLayerRaw;
     dlBody.appendChild(createEl('button', { type: 'button', className: 'mini-btn', style: 'align-self:flex-start;', textContent: 'Copy JSON', onClick: () => copyText(JSON.stringify(payload, null, 2), 'Data layer copied') }));
-    dlBody.appendChild(createEl('pre', { className: 'code-block', textContent: JSON.stringify(payload, null, 2) }));
+    dlBody.appendChild(jsonCode(payload));
   } else {
     dlBody.appendChild(createEl('div', { className: 'muted-text', textContent: 'window.adobeDataLayer is not defined.' }));
   }
@@ -1599,9 +1624,11 @@ chrome.runtime.onMessage.addListener((msg) => {
   }
 });
 
-chrome.tabs.onActivated.addListener(() => scanCurrentTab());
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (tabId === currentTabId && changeInfo.status === 'complete') scanCurrentTab();
-});
+if (!requestedTabId) {
+  chrome.tabs.onActivated.addListener(() => scanCurrentTab());
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (tabId === currentTabId && changeInfo.status === 'complete') scanCurrentTab();
+  });
+}
 
 scanCurrentTab();

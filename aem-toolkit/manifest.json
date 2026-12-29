@@ -5,6 +5,7 @@
   "description": "Inspect live Adobe Experience Manager (AEM) websites: detect AEM signals, Core Components, clientlibs, DAM assets, data layers, and layout grids.",
   "permissions": [
     "sidePanel",
+    "windows",
     "scripting",
     "tabs",
     "storage"
