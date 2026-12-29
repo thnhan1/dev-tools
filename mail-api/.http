@@ -1,8 +1,0 @@
-POST http://localhost:3001/sendMail HTTP/1.1
-Content-Type: application/json
-
-{
-    "custEmail": "customer@example.com",
-    "name": "John Doe",
-    "email": "john.doe@example.com"
-}
